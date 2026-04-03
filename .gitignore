@@ -1,0 +1,39 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv/
+
+# Secrets
+.env
+
+# Large data and downloads
+data/
+
+# Training outputs (intermediate, not needed for submission)
+outputs/
+wandb/
+logs/
+
+# Per-experiment result files (large .pt files — keep only final 3)
+results/
+
+# Canonical model files ARE committed (final submission)
+!generator.pt
+!generator_weights.pt
+!generate.pt
+!generated_images.png
+
+# Misc
+settings.*
+*.png.bak
+generated_images_EXP015.png
+WPI_CLUSTER_GUIDE.txt
+training_final.txt
+commands.txt
+instructions.txt

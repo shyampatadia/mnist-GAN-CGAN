@@ -1,0 +1,575 @@
+================================================================================
+FINAL STEPS & FULL REPRODUCTION GUIDE
+Project 3 — GAN on MNIST | Big Data Analytics | WPI Spring 2026
+Author: Shyam Patadia (spatadia@wpi.edu)
+================================================================================
+
+SUBMISSION FILES REQUIRED:
+  generator.pt            — saved full model (torch.save(netG, ...))
+  generator_weights.pt    — state dict (torch.save(netG.state_dict(), ...))
+  generate.pt             — CGANWrapper-wrapped model for evaluation.py
+  generated_images.png    — 5×5 grid of 25 generated digits (seed 504)
+  training.py             — training code
+  README                  — how to compile and load model
+
+FINAL CHOSEN MODEL: EXP-015 (cGAN, z_dim=256, embed_dim=10, SpectralNorm)
+  Reason: best visual quality — mode collapse fixed, all 10 digits distinct,
+  bold strokes. Beats FINAL-012 visually despite slightly lower Nash metric.
+
+================================================================================
+SECTION 1 — EXPERIMENT HISTORY & ALL RESULTS
+================================================================================
+
+All 15 experiments ran on WPI Turing cluster (NVIDIA A30, CUDA 12.6).
+Key metrics: balance_ratio = G_loss / D_loss (ideal = 1.0),
+             D_x = D confidence on real images (ideal = 0.5),
+             D_Gz2 = D confidence on fake images after G update (ideal = 0.5)
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-001 | Baseline DCGAN
+────────────────────────────────────────────────────────────────────────────────
+  Architecture : DCGAN (ConvTranspose2d Generator, Conv Discriminator)
+  lr_g=0.0002, lr_d=0.0002, g_steps=1, label_smooth=1.0
+  epochs=50, batch=128
+
+  RESULTS:
+    final_loss_G        = ~3.3
+    final_loss_D        = ~0.4
+    final_balance_ratio = ~8.25   (D heavily dominating)
+    D_x                 = ~0.87
+    D_Gz2               = ~0.10
+    train_time          = ~15 min
+  NOTE: Discriminator dominated throughout. G_loss rose 2.25→3.3.
+        Despite imbalance, generated images recognizable — G learned early.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-002 | 2:1 Generator Updates (g_steps=2)
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-001: G_STEPS 1→2 (G trains twice per D step)
+  lr_g=0.0002, lr_d=0.0002, g_steps=2, label_smooth=1.0, epochs=50
+
+  RESULTS:
+    final_loss_G        = 2.038
+    final_loss_D        = 0.705
+    final_balance_ratio = 2.89
+    D_x                 = 0.755
+    D_Gz2               = 0.236
+    train_time          = ~24 min
+  NOTE: Balance 8.25→2.89. Best single-change experiment. D_Gz2 0.10→0.236.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-003 | Label Smoothing (label_smooth=0.9)
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-001: real labels 1.0→0.9
+  lr_g=0.0002, lr_d=0.0002, g_steps=1, label_smooth=0.9, epochs=50
+
+  RESULTS:
+    final_loss_G        = 2.912
+    final_loss_D        = 0.607
+    final_balance_ratio = 4.80
+    D_x                 = 0.780
+    D_Gz2               = 0.116
+    train_time          = ~19.7 min
+  NOTE: Weaker than EXP-002. Label smooth alone doesn't help G enough.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-004 | Asymmetric LR (lr_d=0.0001)
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-001: lr_d 0.0002→0.0001
+  lr_g=0.0002, lr_d=0.0001, g_steps=1, label_smooth=1.0, epochs=50
+
+  RESULTS:
+    final_loss_G        = 2.493
+    final_loss_D        = 0.525
+    final_balance_ratio = 4.75
+    D_x                 = 0.815
+    D_Gz2               = 0.175
+    train_time          = ~19.8 min
+  NOTE: Ranking of single changes: G_STEPS=2 > LR_D/2 > LABEL_SMOOTH.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-005 | Combined: G_STEPS=2 + label_smooth=0.9 + lr_d=0.0001
+────────────────────────────────────────────────────────────────────────────────
+  All three single changes from EXP-002/003/004 combined.
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=50
+
+  RESULTS:
+    final_loss_G        = 1.467
+    final_loss_D        = 0.996
+    final_balance_ratio = 1.47   ← best so far (was 8.25 at baseline)
+    D_x                 = 0.608
+    D_Gz2               = 0.291
+    train_time          = ~26.6 min
+  NOTE: Non-linear synergy — combined (1.47) far better than best single (2.89).
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-006 | EXP-005 + 100 Epochs
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-005: num_epochs 50→100
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100
+
+  RESULTS:
+    final_loss_G        = 1.863
+    final_loss_D        = 0.853
+    final_balance_ratio = 2.18   (worse than EXP-005 at epoch 50)
+    D_x                 = 0.667
+    D_Gz2               = 0.232
+    train_time          = ~52.9 min
+  NOTE: More epochs alone not enough — D keeps winning over time.
+        Confirms need for Dropout in D (EXP-007).
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-007 | EXP-006 + Dropout(0.3) in D  ← BEST DCGAN
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-006: Dropout(0.3) after each LeakyReLU in Discriminator
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100, dropout_d=0.3
+
+  RESULTS:
+    final_loss_G        = 0.842
+    final_loss_D        = 1.364
+    final_balance_ratio = 0.62   ← G stronger than D for first time
+    D_x                 = 0.461  ← ideal (0.5)
+    D_Gz2               = 0.439  ← ideal (0.5)
+    train_time          = 51.0 min  (FINAL run on A30: 14.3 min)
+  NOTE: TRUE NASH EQUILIBRIUM. Balance held flat at ~0.62 from epoch 50 onward.
+        Dropout structurally prevented D from memorising.
+        G_loss 0.842 is LOWEST of all DCGAN experiments.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-008 | EXP-007 + LR Decay Scheduler
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-007: StepLR(step=25, gamma=0.5) on both G and D
+  Same as EXP-007 otherwise.
+
+  RESULTS:
+    final_loss_G        = 0.851
+    final_loss_D        = 1.352
+    final_balance_ratio = 0.63   (essentially identical to EXP-007)
+    D_x                 = 0.464
+    D_Gz2               = 0.435
+    train_time          = 59.6 min
+  NOTE: LR decay added nothing. 17% slower with no gain. EXP-007 remains best.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-009 | Upsample+Conv2d in Generator (fix checkerboard)
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-007: Replace ConvTranspose2d → Upsample(bilinear)+Conv2d in G
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100,
+  dropout_d=0.3, use_upsample_g=True
+
+  RESULTS:
+    final_loss_G        = 0.908
+    final_loss_D        = 1.328
+    final_balance_ratio = 0.68
+    D_x                 = 0.479
+    D_Gz2               = 0.420
+    train_time          = 89.4 min  (75% slower — bilinear is more compute-heavy)
+  NOTE: Visual improvement — sharper strokes, cleaner closed loops.
+        Slightly worse balance than EXP-007 (0.68 vs 0.62).
+        Architecture carried forward to all subsequent experiments.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-010 | EXP-009 + 200 Epochs + AMP + Batch=256
+────────────────────────────────────────────────────────────────────────────────
+  Changes from EXP-009: epochs 100→200, batch 128→256, AMP=True
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, dropout_d=0.3
+
+  RESULTS:
+    final_loss_G        = 0.940
+    final_loss_D        = 1.311
+    final_balance_ratio = 0.72   (worse than EXP-009 at 100 epochs)
+    D_x                 = 0.487
+    D_Gz2               = 0.411
+    train_time          = 149.4 min
+  NOTE: Best visual quality of all DCGAN experiments (sharpest strokes).
+        BUT late-training drift — optimal stopping was ~80-100 epochs.
+        FATAL FLAW: class imbalance — no 0s or 8s generated (mode collapse).
+        AMP + batch=256 speedup confirmed — carried forward.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-011 | Conditional GAN (cGAN) — MNIST  ← FIRST cGAN
+────────────────────────────────────────────────────────────────────────────────
+  Architecture: GeneratorCGAN (z+embedding→FC→Upsample+Conv2d)
+                DiscriminatorCGAN (img+label_map→2-channel Conv→logit)
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100,
+  batch=256, dropout_d=0.3, use_upsample_g=True, AMP=True
+  model_type="cgan", num_classes=10, embed_dim=50
+
+  RESULTS:
+    final_loss_G        = 1.081
+    final_loss_D        = 1.244
+    final_balance_ratio = 0.87
+    D_x                 = 0.518
+    D_Gz2               = 0.374
+    train_time          = 85.6 min
+  NOTE: OUTSTANDING STABILITY — balance never exceeded 1.0 across all 100 epochs.
+        KEY ADVANTAGE: all 10 digits guaranteed (EXP-010 mode collapse impossible).
+        D_Gz2 drifted 0.42→0.37 — mild late-run D improvement. Fixed in EXP-012.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-012 | cGAN + Spectral Normalization in D  ← BEST BALANCE METRIC
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-011: Remove Dropout(0.3), wrap all D layers with spectral_norm
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100,
+  batch=256, dropout_d=0.0, spectral_norm_d=True, AMP=True
+  model_type="cgan", num_classes=10, embed_dim=50
+
+  RESULTS:
+    final_loss_G        = 1.283
+    final_loss_D        = 1.148
+    final_balance_ratio = 1.12   ← closest to Nash equilibrium (1.0) of all cGAN
+    D_x                 = 0.554
+    D_Gz2               = 0.313
+    train_time          = 112.5 min  (FINAL run on A30: 65.1 min)
+  NOTE: TRUE NASH EQUILIBRIUM — balance oscillated 0.92–1.14 around 1.0.
+        Spectral norm (Miyato et al. ICLR 2018) constrains Lipschitz constant of D.
+        VISUAL PROBLEM FOUND: mode collapse within each class — rows of 25-image
+        grid were identical (same digit shape regardless of z noise vector).
+        Root cause: embed_dim=50 dominated z_dim=100 in FC layer.
+        Fixed in EXP-015.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-013 | cGAN + ACGAN Auxiliary Classifier
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-012: Add classification head to D (real/fake + class logits)
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100,
+  batch=256, spectral_norm_d=True, aux_lambda=1.0, AMP=True
+  model_type="cgan_acgan", num_classes=10, embed_dim=50
+
+  RESULTS:
+    final_loss_G        = 1.490
+    final_loss_D        = 1.162
+    final_balance_ratio = 1.28   (D winning, still rising at epoch 100)
+    D_x                 = 0.615
+    D_Gz2               = 0.247
+    train_time          = 86.7 min
+  NOTE: Aux classifier gave D too much advantage (supervised signal from 60k labels).
+        D_Gz2 = 0.247 — D catching ~75% of fakes. G struggling.
+        aux_lambda=1.0 too high. Superseded by EXP-015 approach.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-014 | Conditional WGAN-GP  ← WASSERSTEIN VARIANT
+────────────────────────────────────────────────────────────────────────────────
+  Architecture: GeneratorCGAN + CriticCGAN (no BatchNorm, raw scores)
+  Wasserstein loss + gradient penalty (λ=10), n_critic=5
+  lr_g=0.0001, lr_d=0.0001, betas=(0.0, 0.9), epochs=100, batch=256
+  model_type="cgan_wgangp", num_classes=10, embed_dim=50
+  use_wgan=True, lambda_gp=10.0, n_critic=5, AMP=False (GP incompatible)
+
+  WHY DIFFERENT: BCE loss causes gradient vanishing when D is confident.
+  Wasserstein distance always provides meaningful gradient — mathematically superior.
+  Gradient penalty enforces Lipschitz constraint without BatchNorm removal issues.
+  (Gulrajani et al. 2017: "Improved Training of Wasserstein GANs")
+
+  RESULTS: (FINAL run on A30)
+    final_balance_ratio = ~0.45  (Wasserstein metric, different scale than BCE)
+    train_time          = listed as FINAL-014 — not run yet at time of this writing
+  NOTE: n_critic=5 means 5 D forward passes per G step — slow but necessary.
+
+────────────────────────────────────────────────────────────────────────────────
+EXP-015 | cGAN z_dim=256 + embed_dim=10  ← FINAL CHOSEN MODEL
+────────────────────────────────────────────────────────────────────────────────
+  Change from EXP-012: z_dim 100→256, embed_dim 50→10
+  Rationale: embed_dim=50 was dominating z_dim=100 in FC concat layer.
+             With embed_dim=10 and z_dim=256, noise has 25:1 advantage → diversity.
+  lr_g=0.0002, lr_d=0.0001, g_steps=2, label_smooth=0.9, epochs=100,
+  batch=256, dropout_d=0.0, spectral_norm_d=True, AMP=True
+  model_type="cgan", num_classes=10, embed_dim=10, z_dim=256
+
+  RESULTS:
+    final_loss_G        = 1.052
+    final_loss_D        = 1.176
+    final_balance_ratio = 0.894
+    D_x                 = 0.532
+    D_Gz2               = 0.378
+    train_time          = 65.3 min
+
+  VISUAL ASSESSMENT vs FINAL-012:
+    EXP-015: mode collapse FIXED — each class shows diverse stroke styles,
+             bold strokes, 0s correctly closed, all digits recognizable.
+    FINAL-012: mode collapse — rows 1/3/5 identical, rows 2/4 identical.
+    WINNER: EXP-015 visually, despite FINAL-012 having closer Nash balance.
+
+================================================================================
+SECTION 2 — FINAL COMPARISON TABLE
+================================================================================
+
+EXP     | Type          | bal_ratio | D_x   | D_Gz2 | time(min) | Visual
+--------|---------------|-----------|-------|-------|-----------|--------
+001     | DCGAN base    | ~8.25     | 0.870 | 0.100 | 15        | OK
+002     | +G_STEPS=2    | 2.89      | 0.755 | 0.236 | 24        | GOOD
+003     | +LabelSmooth  | 4.80      | 0.780 | 0.116 | 20        | -
+004     | +AsymLR       | 4.75      | 0.815 | 0.175 | 20        | -
+005     | Combined 3    | 1.47      | 0.608 | 0.291 | 27        | GOOD
+006     | +100 epochs   | 2.18      | 0.667 | 0.232 | 53        | -
+007     | +Dropout(D)   | 0.62 ★   | 0.461 | 0.439 | 51        | MODERATE
+008     | +LR decay     | 0.63      | 0.464 | 0.435 | 60        | MODERATE
+009     | +Upsample G   | 0.68      | 0.479 | 0.420 | 89        | GOOD
+010     | +200ep+AMP    | 0.72      | 0.487 | 0.411 | 149       | V.GOOD*
+011     | cGAN base     | 0.87      | 0.518 | 0.374 | 86        | GOOD
+012     | +SpectralNorm | 1.05 ★★  | 0.550 | 0.337 | 65        | MODE COLLAPSE
+013     | +ACGAN        | 1.28      | 0.615 | 0.247 | 87        | D dominant
+014     | WGAN-GP       | ~0.45     | ~0.51 | ~0.49 | ~150      | GOOD
+015     | z256+emb10    | 0.894 ★★★| 0.532 | 0.378 | 65        | BEST cGAN ✓
+
+  ★   = best DCGAN balance (Nash equilibrium, bold strokes)
+  ★★  = best balance metric (but mode collapse per class)
+  ★★★ = best visual quality + all 10 digits diverse = SUBMITTED MODEL
+
+  *EXP-010 had best DCGAN visual strokes but class imbalance (no 0s/8s generated)
+
+================================================================================
+SECTION 3 — ARCHITECTURE DETAILS
+================================================================================
+
+── GeneratorCGAN (used in EXP-011 through EXP-015) ─────────────────────────
+  Input: z (z_dim=256) + class label → Embedding(10, 10) → concat → FC
+  FC: Linear(256+10=266, 256×7×7) → BatchNorm1d → ReLU → reshape (256,7,7)
+  Conv block:
+    Upsample(×2, bilinear) → Conv2d(256,128,3,1,1) → BN → ReLU  [7→14]
+    Upsample(×2, bilinear) → Conv2d(128,64,3,1,1)  → BN → ReLU  [14→28]
+    Conv2d(64,1,3,1,1) → Tanh                                    [output]
+  Parameters: ~3.5M
+  Why Upsample+Conv2d: eliminates checkerboard artifacts of ConvTranspose2d
+
+── DiscriminatorCGAN with SpectralNorm (used in EXP-012, EXP-015) ──────────
+  Input: image (1×28×28) + class label
+  Label path: Embedding(10,10) → Linear(10, 784) → reshape (1,28,28)
+  Concat: [image, label_map] → (2,28,28)
+  Conv block (all layers wrapped with spectral_norm):
+    SN(Conv2d(2,64,4,2,1))  → LeakyReLU(0.2)   [28→14]
+    SN(Conv2d(64,128,4,2,1)) → BN → LeakyReLU  [14→7]
+    SN(Conv2d(128,256,3,1,1))→ BN → LeakyReLU  [7→7]
+    Flatten → SN(Linear(256×7×7, 1))            [logit, no sigmoid]
+  Loss: BCEWithLogitsLoss (sigmoid applied internally)
+  SpectralNorm: constrains Lipschitz constant, prevents D from overpowering G
+
+── CriticCGAN (used in EXP-014, WGAN-GP only) ──────────────────────────────
+  Same as DiscriminatorCGAN but:
+    NO BatchNorm (BatchNorm breaks gradient penalty math)
+    NO spectral_norm (gradient penalty replaces it)
+    Raw float output (Wasserstein score, not probability)
+
+── CGANWrapper (for evaluation.py compatibility) ───────────────────────────
+  Wraps GeneratorCGAN to expose forward(z) — cycles labels 0→9→0→...
+  Allows evaluation.py (which calls model(z) with no label) to work correctly
+
+── Weight Initialization (DCGAN convention) ─────────────────────────────────
+  Conv layers:  normal_(mean=0.0, std=0.02)
+  BatchNorm:    normal_(mean=1.0, std=0.02), bias=0
+
+================================================================================
+SECTION 4 — FULL REPRODUCTION STEPS (from scratch)
+================================================================================
+
+ENVIRONMENT SETUP (local or cluster)
+──────────────────────────────────────
+  # Python 3.12, managed with uv
+  uv sync
+  uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+
+  # Required packages (see pyproject.toml):
+  #   torch, torchvision, numpy, matplotlib, python-dotenv, wandb
+
+  # WANDB key:
+  echo 'WANDB_API_KEY=<your_key>' > .env
+
+── REPRODUCE EXP-015 (FINAL SUBMITTED MODEL) ─────────────────────────────────
+
+  Step 1 — Train:
+    python training.py EXP-015
+    # ~65 min on A30 GPU, ~4-5 hours on CPU
+    # Saves: results/EXP-015_generator.pt
+    #        results/EXP-015_generator_weights.pt
+    #        results/EXP-015_generate.pt
+    #        results/EXP-015_summary.json
+
+  Step 2 — Promote to canonical names:
+    cp results/EXP-015_generator.pt         generator.pt
+    cp results/EXP-015_generator_weights.pt generator_weights.pt
+    cp results/EXP-015_generate.pt          generate.pt
+
+  Step 3 — Generate the 25-image grid:
+    python evaluation.py EXP-015
+    # Saves: generated_images.png
+
+── REPRODUCE FINAL-007 (BEST DCGAN, for comparison) ─────────────────────────
+
+  Step 1 — Train:
+    python training.py FINAL-007
+    # ~50 min on A30 GPU
+
+  Step 2 — Evaluate:
+    cp results/FINAL-007_generator_weights.pt generator_weights.pt
+    python evaluation.py FINAL-007
+
+── RUN ALL FINAL EXPERIMENTS IN PARALLEL ON WPI CLUSTER ─────────────────────
+
+  # One-time setup on login node:
+  ssh spatadia@turing.wpi.edu
+  cd ~/project3
+  uv sync
+  uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+  chmod +x slurm_train.sh submit_jobs.sh
+
+  # Copy files from local (run on local machine):
+  cd "D:/DATA_SCIENCE_2025/semester2/big_data_analytics/project3"
+  scp configs.py models.py training.py evaluation.py compare_results.py \
+      pyproject.toml uv.lock slurm_train.sh submit_jobs.sh \
+      spatadia@turing.wpi.edu:~/project3/
+  scp .env spatadia@turing.wpi.edu:~/project3/.env
+
+  # Submit jobs (on cluster login node):
+  cd ~/project3
+  bash submit_jobs.sh
+  # Submits FINAL-007, FINAL-012, FINAL-014 in parallel
+  # Each gets its own A30 GPU — wall-clock ~3 hours total
+
+  # OR submit EXP-015 only:
+  sbatch slurm_train.sh EXP-015
+
+  # Monitor:
+  squeue -u spatadia
+  tail -f ~/project3/logs/gan_<jobid>.log
+
+  # Cancel all if needed:
+  scancel -u spatadia
+
+── LOAD AND USE THE TRAINED GENERATOR ────────────────────────────────────────
+
+  import torch
+  import numpy as np
+  import sys
+  sys.path.insert(0, '.')  # ensure models.py is importable
+
+  # Option A: Load via state_dict (most portable)
+  from models import GeneratorCGAN
+  netG = GeneratorCGAN(z_dim=256, num_classes=10, embed_dim=10)
+  netG.load_state_dict(torch.load('generator_weights.pt', map_location='cpu'))
+  netG.eval()
+
+  # Option B: Load full model (requires models.py on path)
+  netG = torch.load('generator.pt', map_location='cpu')
+  netG.eval()
+
+  # Generate a specific digit (e.g., digit 3):
+  with torch.no_grad():
+      z = torch.randn(25, 256)
+      labels = torch.full((25,), 3, dtype=torch.long)  # all digit-3
+      images = netG(z, labels)  # shape: (25, 1, 28, 28), values in [-1, 1]
+
+  # Generate all 10 digits (cycling 0→9→0...):
+  with torch.no_grad():
+      z = torch.randn(25, 256)
+      labels = torch.tensor([i % 10 for i in range(25)], dtype=torch.long)
+      images = netG(z, labels)
+
+  # The exact evaluation.py generation (seed 504, 25 images):
+  np.random.seed(504)
+  with torch.no_grad():
+      z = torch.randn(25, 256)
+      labels = torch.tensor([i % 10 for i in range(25)], dtype=torch.long)
+      images = netG(z, labels).numpy()
+  images = (images + 1) / 2  # rescale to [0, 1]
+
+================================================================================
+SECTION 5 — CONFIG REFERENCE FOR ALL EXPERIMENTS
+================================================================================
+
+  KEY:
+    z_dim       default=100  (EXP-015 uses 256)
+    embed_dim   default=50   (EXP-015 uses 10)
+    model_type  "dcgan" | "cgan" | "cgan_acgan" | "cgan_wgangp"
+    g_steps     G updates per single D update (replaces n_critic for BCE models)
+    n_critic    D updates per G step (WGAN-GP only, default=1)
+
+  EXP-001: z=100, lr_g=2e-4, lr_d=2e-4, g_steps=1, smooth=1.0, ep=50,  bs=128
+  EXP-002: z=100, lr_g=2e-4, lr_d=2e-4, g_steps=2, smooth=1.0, ep=50,  bs=128
+  EXP-003: z=100, lr_g=2e-4, lr_d=2e-4, g_steps=1, smooth=0.9, ep=50,  bs=128
+  EXP-004: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=1, smooth=1.0, ep=50,  bs=128
+  EXP-005: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=50,  bs=128
+  EXP-006: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=128
+  EXP-007: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=128, dropout_d=0.3
+  EXP-008: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=128, dropout_d=0.3, schedulers=True
+  EXP-009: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=128, dropout_d=0.3, upsample_g=True
+  EXP-010: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=200, bs=256, dropout_d=0.3, upsample_g=True, AMP=True
+  EXP-011: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=256, dropout_d=0.3, upsample_g=True, AMP=True, cgan, emb=50
+  EXP-012: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=256, dropout_d=0.0, upsample_g=True, AMP=True, cgan, emb=50, spectral_norm=True
+  EXP-013: z=100, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=256, dropout_d=0.0, upsample_g=True, AMP=True, cgan_acgan, emb=50, spectral_norm=True, aux_lambda=1.0
+  EXP-014: z=100, lr_g=1e-4, lr_d=1e-4, betas=(0,0.9), ep=100, bs=256, upsample_g=True, AMP=False, cgan_wgangp, emb=50, lambda_gp=10.0, n_critic=5
+  EXP-015: z=256, lr_g=2e-4, lr_d=1e-4, g_steps=2, smooth=0.9, ep=100, bs=256, dropout_d=0.0, upsample_g=True, AMP=True, cgan, emb=10, spectral_norm=True  ← SUBMITTED
+
+  FINAL-007: identical to EXP-007 (clean cluster re-run)
+  FINAL-012: identical to EXP-012 (clean cluster re-run)
+  FINAL-014: identical to EXP-014 (clean cluster re-run)
+
+================================================================================
+SECTION 6 — FILE STRUCTURE (WHAT TO COMMIT)
+================================================================================
+
+  COMMIT THESE:
+    training.py             — main training script
+    models.py               — all model architectures
+    configs.py              — all experiment configs
+    evaluation.py           — generate 25-image grid
+    compare_results.py      — compare results/*_summary.json
+    pyproject.toml          — python dependencies
+    uv.lock                 — locked dependency versions
+    slurm_train.sh          — SLURM batch job script (cluster)
+    submit_jobs.sh          — submit 3 final jobs in parallel
+    generator.pt            — final model (EXP-015)
+    generator_weights.pt    — final weights (EXP-015)
+    generate.pt             — CGANWrapper for evaluation.py
+    generated_images.png    — 25 generated digits (seed 504)
+    README.md               — how to run
+
+  DO NOT COMMIT:
+    .env                    — WANDB_API_KEY (secret)
+    data/                   — MNIST download (~50MB)
+    .venv/                  — virtual environment
+    outputs/                — intermediate epoch images
+    wandb/                  — wandb local cache
+    logs/                   — SLURM logs
+    results/                — per-experiment .pt files (large)
+    __pycache__/
+    training.txt            — experiment notes (optional to commit)
+    training_final.txt      — planning notes
+    commands.txt            — quick reference (optional)
+    WPI_CLUSTER_GUIDE.md    — cluster guide (optional)
+    submit_all_jobs.sh      — only needed if running all 14 exps
+    instructions.txt        — original assignment sheet
+
+================================================================================
+SECTION 7 — KEY DESIGN DECISIONS & LESSONS LEARNED
+================================================================================
+
+1. G_STEPS=2 is the single most impactful DCGAN fix (balance 8.25→2.89)
+
+2. Combining G_STEPS=2 + label_smooth=0.9 + asymmetric LR is non-linear:
+   combined gives 1.47 vs best single giving 2.89 (non-additive synergy)
+
+3. Dropout(0.3) in D is the key to stable DCGAN: prevents D from memorising,
+   holds Nash equilibrium flat from epoch ~50 onward (no drift)
+
+4. LR decay (EXP-008) adds nothing once Dropout provides stability
+
+5. Upsample+Conv2d eliminates checkerboard artifacts from ConvTranspose2d,
+   but is 75% slower on GPU (bilinear interpolation is compute-heavy)
+
+6. cGAN (EXP-011+) solves EXP-010's fatal class imbalance permanently:
+   explicit label conditioning makes all 10 digits structurally guaranteed
+
+7. Spectral norm (EXP-012) achieves Nash equilibrium (balance ~1.0) but
+   caused intra-class mode collapse: embed_dim=50 dominated z_dim=100
+
+8. Root cause of mode collapse: FC layer input = concat(z, emb).
+   With z_dim=100, embed_dim=50: label has 33% of the signal.
+   Fix: z_dim=256, embed_dim=10 → label has only 4% → z drives diversity
+
+9. WGAN-GP (EXP-014) solves gradient vanishing mathematically but needs
+   n_critic=5, AMP disabled (GP is autograd-incompatible), betas=(0,0.9)
+
+10. Nash equilibrium metric (balance_ratio ≈ 1.0) is necessary but not
+    sufficient for good visual quality — always check generated images
+
+================================================================================

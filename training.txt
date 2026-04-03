@@ -1,0 +1,762 @@
+================================================================================
+MNIST DCGAN — Experiment Tracker
+================================================================================
+Fill in RESULT columns after each run completes.
+Key metrics to copy from wandb run summary panel.
+
+Ideal target values:
+  balance_ratio  → ~1.0  (G_loss / D_loss — currently >3 means D is dominating)
+  D_x_mean       → ~0.5  (D confidence on real images — currently ~0.87, too high)
+  D_G_z2_mean    → ~0.5  (D confidence on fakes after G update — currently ~0.10, too low)
+  Visual quality → clear, varied, recognisable digits
+
+To run an experiment:
+  1. Open training.py
+  2. Update EXPERIMENT_ID, EXPERIMENT_NOTE, and the relevant hyperparameter(s)
+  3. Run: python training.py
+  4. Fill in the RESULTS section below
+
+================================================================================
+EXP-001 | Baseline DCGAN
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0002
+  G_STEPS       = 1
+  LABEL_SMOOTH  = 1.0
+  NUM_EPOCHS    = 50
+  BATCH_SIZE    = 128
+
+CHANGES FROM PREVIOUS: n/a (baseline)
+
+RESULTS:
+  final_loss_G        = ~3.3
+  final_loss_D        = ~0.4
+  final_balance_ratio = ~8.25   (D heavily dominating)
+  D_x_mean (final)    = ~0.87
+  D_G_z2_mean (final) = ~0.10
+  total_train_min     = ~15 min
+  visual_quality      = GOOD — clear recognisable digits, bold strokes
+
+NOTES:
+  - Discriminator dominated throughout training (classic GAN imbalance)
+  - G_loss rose steadily from 2.25 → 3.3 — generator losing the game over time
+  - D_loss fell from 0.6 → 0.4 — discriminator getting stronger
+  - Despite imbalance, generated images look good — G learned early before D pulled away
+  - Two runs (wandering-galaxy-2 / desert-sky-1) were nearly identical → stable
+
+================================================================================
+EXP-002 | 2:1 Generator Updates
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0002
+  G_STEPS       = 2          ← changed
+  LABEL_SMOOTH  = 1.0
+  NUM_EPOCHS    = 50
+  BATCH_SIZE    = 128
+
+CHANGES FROM EXP-001:
+  G_STEPS: 1 → 2
+  G trains twice per D step, giving G more gradient updates to catch up
+
+EXPECTED:
+  - balance_ratio closer to 1.0
+  - D_G_z2_mean rises toward 0.5
+  - G_loss should stabilise or fall instead of rising
+
+RESULTS:
+  final_loss_G        = 2.038
+  final_loss_D        = 0.705
+  final_balance_ratio = 2.89
+  D_x_mean (final)    = 0.755
+  D_G_z2_mean (final) = 0.236
+  total_train_min     = ~24 min  (28.5s/epoch × 50 — slower due to extra G step)
+  visual_quality      = GOOD — clear varied digits, similar to EXP-001
+
+NOTES:
+  - Significant improvement over EXP-001: balance_ratio 8.25 → 2.89 ✓
+  - D_x_mean dropped from 0.87 → 0.755 — D is less dominant on real images ✓
+  - D_G_z2_mean improved from 0.10 → 0.236 — fakes are harder to detect ✓
+  - G_loss reduced from 3.3 → 2.038 — generator is performing much better ✓
+  - D_loss rose from 0.4 → 0.705 — discriminator appropriately weaker ✓
+  - Training is ~60% slower (24 min vs 15 min) due to the extra G step per batch
+  - Still not balanced (ideal balance_ratio ~1.0, D_Gz2 ~0.5) — D still winning
+  - BUG FIXED: num_workers=2 caused "Using device: cuda:0" to print multiple times
+    on Windows because each DataLoader worker imported the module. Fixed to num_workers=0
+
+
+================================================================================
+EXP-003 | Label Smoothing
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0002
+  G_STEPS       = 1
+  LABEL_SMOOTH  = 0.9        ← changed
+  NUM_EPOCHS    = 50
+  BATCH_SIZE    = 128
+
+CHANGES FROM EXP-001:
+  LABEL_SMOOTH: 1.0 → 0.9
+  Real labels become 0.9 instead of 1.0, preventing D from being overconfident
+  on real images and making it harder for D to reach a perfect score
+
+EXPECTED:
+  - D_x_mean drops from ~0.87 toward ~0.5
+  - D_loss stays higher (D is kept uncertain)
+  - balance_ratio closer to 1.0
+
+RESULTS:
+  final_loss_G        = 2.912
+  final_loss_D        = 0.607
+  final_balance_ratio = 4.80
+  D_x_mean (final)    = 0.780
+  D_G_z2_mean (final) = 0.116
+  total_train_min     = 19.7 min
+  visual_quality      = TBD
+
+NOTES:
+  - Improvement over EXP-001 baseline but WORSE than EXP-002 (G_STEPS=2)
+  - balance_ratio: 8.25 → 4.80 (some improvement, but EXP-002 reached 2.89)
+  - D_x_mean: 0.87 → 0.78 — label smoothing did reduce D's confidence on reals ✓
+  - D_G_z2_mean barely moved: 0.10 → 0.116 — G still losing badly, fakes easily detected
+  - G_loss 2.91 is HIGHER than EXP-002's 2.04 — label smoothing alone is weaker than G_STEPS=2
+  - Why: smoothing only makes D uncertain about real images, it does nothing to
+    directly help G generate better fakes — G still only gets one update per step
+  - Verdict: G_STEPS=2 is the more effective single change vs label smoothing alone
+  - EXP-005 (combining both) should be stronger than either alone
+
+
+================================================================================
+EXP-004 | Asymmetric Learning Rates
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001     ← changed
+  G_STEPS       = 1
+  LABEL_SMOOTH  = 1.0
+  NUM_EPOCHS    = 50
+  BATCH_SIZE    = 128
+
+CHANGES FROM EXP-001:
+  LR_D: 0.0002 → 0.0001
+  Discriminator learns at half the speed of the generator
+
+EXPECTED:
+  - D_loss stays higher for longer
+  - balance_ratio trends toward 1.0
+  - G_loss may stop rising as early in training
+
+RESULTS:
+  final_loss_G        = 2.493
+  final_loss_D        = 0.525
+  final_balance_ratio = 4.75
+  D_x_mean (final)    = 0.815
+  D_G_z2_mean (final) = 0.175
+  total_train_min     = 19.8 min
+  visual_quality      = TBD
+
+NOTES:
+  - Second best single-change experiment, but still worse than EXP-002 (G_STEPS=2)
+  - balance_ratio: 8.25 → 4.75 — improvement but EXP-002 reached 2.89
+  - D_Gz2: 0.10 → 0.175 — better than EXP-003's 0.116, worse than EXP-002's 0.236
+  - D_x actually HIGHER than EXP-002/003 at 0.815 — slower LR did not stop D from
+    becoming very confident on real images, it just slowed the pace
+  - G_loss 2.493 — better than EXP-003 (2.912) but worse than EXP-002 (2.038)
+  - Ranking of single changes so far: G_STEPS=2 > LR_D/2 > LABEL_SMOOTH
+  - All three single changes improve over baseline but none alone is sufficient
+
+
+================================================================================
+EXP-005 | Combined: 2:1 G Steps + Label Smoothing + Asymmetric LR
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED — BEST MODEL
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001     ← changed
+  G_STEPS       = 2          ← changed
+  LABEL_SMOOTH  = 0.9        ← changed
+  NUM_EPOCHS    = 50
+  BATCH_SIZE    = 128
+
+CHANGES FROM EXP-001:
+  Combines all three fixes from EXP-002, EXP-003, EXP-004
+
+EXPECTED:
+  - Most balanced training of all experiments
+  - balance_ratio closest to 1.0
+  - Best image quality (G had more time and less pressure from D)
+
+RESULTS:
+  final_loss_G        = 1.467
+  final_loss_D        = 0.996
+  final_balance_ratio = 1.47   ← best by far (was 8.25 at baseline)
+  D_x_mean (final)    = 0.608  ← very close to ideal 0.5
+  D_G_z2_mean (final) = 0.291  ← best of all experiments
+  total_train_min     = 26.6 min
+  visual_quality      = MODERATE — recognizable digits, good diversity, but fuzzy stroke
+                        edges, noise artifacts inside loops (0, 8), one unformed blob
+
+NOTES:
+  - DRAMATIC improvement — balance_ratio started at 1.07 in epoch 1 (near perfect!)
+  - All three changes synergised: slower D (LR) + more G updates (G_STEPS) +
+    softer real targets (SMOOTH) all push in the same direction simultaneously
+  - D_x_mean 0.608 is the closest to ideal 0.5 of any experiment
+  - D_Gz2 0.291 is the highest of all experiments — G fakes are hardest to detect
+  - G_loss 1.467 is the lowest of all experiments — G is strongest here
+  - D_loss 0.996 is highest of all experiments — D is most appropriately challenged
+  - The synergy is non-linear: combined result (1.47) is far better than the
+    best single change (EXP-002: 2.89) — combining is worth it
+  - This configuration (generator.pt from this run) should be submitted
+
+
+================================================================================
+EXP-006 | EXP-005 Config + 100 Epochs
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100        ← changed (was 50)
+  BATCH_SIZE    = 128
+
+CHANGES FROM EXP-005:
+  NUM_EPOCHS: 50 → 100
+
+RESULTS:
+  final_loss_G        = 1.863
+  final_loss_D        = 0.853
+  final_balance_ratio = 2.18
+  D_x_mean (final)    = 0.667
+  D_G_z2_mean (final) = 0.232
+  total_train_min     = 52.9 min
+  visual_quality      = NOT EVALUATED (superseded by EXP-007)
+
+NOTES:
+  - Balance started great (1.09 at epoch 1) but drifted to 2.18 by epoch 100
+  - At epoch 50 balance was 1.77 — actually slightly WORSE than EXP-005's 1.47
+    suggesting different random init, but same slow D-winning trend
+  - D_x at 0.667 is still reasonable (not as bad as early experiments)
+  - D_Gz2 at 0.232 — similar to EXP-005, no major improvement from extra epochs
+  - KEY FINDING: simply adding more epochs is not enough — D keeps slowly winning
+    no matter how long we train, because there's nothing stopping it from improving
+  - More epochs do mean more G training steps = potentially sharper images,
+    but the imbalance at epoch 100 is worse than at epoch 50 in EXP-005
+  - CONFIRMS: we need Dropout in D (EXP-007) to structurally prevent D from
+    accumulating too much advantage over long runs
+
+
+================================================================================
+EXP-007 | EXP-006 Config + Dropout(0.3) in D
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED — NEW BEST (closest to Nash equilibrium)
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 128
+  DROPOUT_D     = 0.3        ← new (after each LeakyReLU in D)
+
+CHANGES FROM EXP-006:
+  Added nn.Dropout(0.3) after each LeakyReLU block in Discriminator
+
+RESULTS:
+  final_loss_G        = 0.842
+  final_loss_D        = 1.364
+  final_balance_ratio = 0.62   ← G is now STRONGER than D (below 1.0 for first time)
+  D_x_mean (final)    = 0.461  ← essentially ideal (0.5)
+  D_G_z2_mean (final) = 0.439  ← essentially ideal (0.5)
+  total_train_min     = 51.0 min
+  visual_quality      = MODERATE — recognizable, diverse digits but fuzzy edges,
+                        noise artifacts in closed loops, one unformed blob (see evaluation)
+
+NOTES:
+  - BEST EXPERIMENT: training converged to near-perfect Nash equilibrium
+  - balance_ratio 0.62 — G is outperforming D, first time G wins in all experiments
+  - D_x = 0.461: D barely distinguishes real images from noise (ideal = 0.5) ✓
+  - D_Gz2 = 0.439: D barely detects fakes (ideal = 0.5) ✓
+  - Both D_Gz1 and D_Gz2 trended UPWARD all run (▁▁▃▄▅▆▇██) — opposite of all
+    previous experiments where they fell. This means G improved continuously.
+  - Dropout structurally prevented D from memorising — the balance held flat
+    at ~0.62 from epoch 50 onward with almost no drift (vs EXP-006: 1.77→2.18)
+  - G_loss 0.842 is the LOWEST of all experiments — generator is strongest here
+  - This generator.pt should produce the sharpest images — run evaluation.py
+
+
+================================================================================
+EXP-008 | EXP-007 Config + LR Decay Scheduler
+================================================================================
+DATE        : 2026-03-30
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002  → 0.0001 → 0.00005 → 0.000025  (halved every 25 epochs)
+  LR_D          = 0.0001  → 0.00005 → 0.000025 → 0.0000125
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 128
+  LR_DECAY      = StepLR(step_size=25, gamma=0.5)
+
+CHANGES FROM EXP-007:
+  Added StepLR schedulers to both optimizerG and optimizerD
+
+RESULTS:
+  final_loss_G        = 0.851
+  final_loss_D        = 1.352
+  final_balance_ratio = 0.63
+  D_x_mean (final)    = 0.464
+  D_G_z2_mean (final) = 0.435
+  total_train_min     = 59.6 min
+  visual_quality      = MODERATE — same as EXP-007 (identical metrics, same G quality)
+
+NOTES:
+  - Results essentially IDENTICAL to EXP-007 (balance 0.63, D_x ~0.46, D_Gz2 ~0.44)
+  - LR decay added no measurable benefit — EXP-007 had already found a stable
+    equilibrium, so decaying LR just slowed remaining learning without adding quality
+  - Took 59.6 min vs EXP-007's 51.0 min — 17% slower with no gain
+  - D_Gz2 trending: ▁▄▅▅▆▆▆▆▆▇▇▇████████ — same healthy upward trend as EXP-007
+  - balance_ratio locked at 0.63 from epoch ~50 onward — same as EXP-007
+  - VERDICT: EXP-007 remains the best model. LR decay is unnecessary when
+    Dropout already provides sufficient regularisation on D.
+  - The EXP-007 generator.pt is the recommended submission model.
+
+
+================================================================================
+EXP-009 | Upsample + Conv2d in G (fix checkerboard blur)
+================================================================================
+DATE        : TBD
+STATUS      : PLANNED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 128
+  DROPOUT_D     = 0.3
+  LR_DECAY      = none  (schedulers removed — EXP-008 showed no benefit)
+
+CHANGES FROM EXP-007:
+  Replace both nn.ConvTranspose2d layers in Generator with
+  nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False) + nn.Conv2d
+
+MOTIVATION:
+  ConvTranspose2d (deconvolution) is known to cause checkerboard artifacts and
+  blurry edges — this is the architectural root cause of the fuzzy strokes seen
+  in EXP-007/008 images. The standard fix (Odena et al. 2016) is to replace
+  ConvTranspose2d with bilinear upsample followed by a regular Conv2d.
+  This separates the upsampling and feature-learning steps, eliminating uneven
+  gradient overlap that causes the checkerboard/blur pattern.
+
+  Architecture change in Generator.conv:
+    BEFORE (ConvTranspose2d):
+      ConvTranspose2d(256, 128, kernel=4, stride=2, pad=1)  → (128, 14, 14)
+      ConvTranspose2d(128, 64,  kernel=4, stride=2, pad=1)  → (64,  28, 28)
+
+    AFTER (Upsample + Conv2d):
+      Upsample(scale_factor=2, mode='bilinear', align_corners=False) → (256, 14, 14)
+      Conv2d(256, 128, kernel=3, stride=1, padding=1)               → (128, 14, 14)
+      Upsample(scale_factor=2, mode='bilinear', align_corners=False) → (128, 28, 28)
+      Conv2d(128, 64, kernel=3, stride=1, padding=1)                → (64,  28, 28)
+
+EXPECTED:
+  - Sharper, cleaner stroke edges (primary goal)
+  - Fewer noise artifacts inside closed digit loops (0, 8)
+  - balance_ratio should remain similar to EXP-007 (~0.62)
+  - Training time similar to EXP-007 (~51 min)
+
+RESULTS:
+  final_loss_G        = 0.908
+  final_loss_D        = 1.328
+  final_balance_ratio = 0.68
+  D_x_mean (final)    = 0.479
+  D_G_z2_mean (final) = 0.420
+  total_train_min     = 89.4 min
+  visual_quality      = GOOD — clear improvement over EXP-007/008. Strokes are
+                        sharper with less noisy halo. Cleaner 0s and closed loops.
+                        Remaining issues: one triangle-shaped 0 (incomplete loop),
+                        one malformed 4, slight blurriness on complex digits (8, 3).
+                        Upsample+Conv2d fix DID work — this is now the better architecture.
+
+NOTES:
+  - Balance metrics are SLIGHTLY WORSE than EXP-007 (0.68 vs 0.62, G_loss 0.908 vs 0.842)
+  - Training was 75% SLOWER per epoch (53s vs 31s) — bilinear Upsample is more
+    compute-heavy than ConvTranspose2d on GPU, which is counterintuitive but real
+  - D_Gz2 trend peaked mid-run (epoch ~50) then slightly declined at the end
+    (▁▄▅▆▆▆▇▇▇▇...▇▆▆▆▅) — mild sign of late-training instability, unlike EXP-007
+    which was rock-stable at 0.63 from epoch 50 onward
+  - D_x = 0.479 (slightly above ideal 0.5) — D is marginally more confident on
+    real images than in EXP-007 (0.461)
+  - OPEN QUESTION: do the images look sharper/cleaner despite the worse metrics?
+    The Upsample+Conv2d change targets visual quality (fewer artifacts), not
+    GAN balance — so the metric regression may be acceptable if images are better
+  - If evaluation.py shows no visual improvement over EXP-007, then EXP-007
+    remains the best model (better balance, faster training, cleaner convergence)
+
+
+================================================================================
+EXP-010 | EXP-009 Architecture + 200 Epochs
+================================================================================
+DATE        : TBD
+STATUS      : PLANNED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 200        ← changed (was 100)
+  BATCH_SIZE    = 256        ← changed (was 128)
+  DROPOUT_D     = 0.3
+  G_ARCH        = Upsample+Conv2d (same as EXP-009)
+  MIXED_PREC    = AMP (torch.amp.autocast + GradScaler)  ← new
+
+CHANGES FROM EXP-009:
+  NUM_EPOCHS:  100 → 200
+  BATCH_SIZE:  128 → 256   (fewer steps/epoch → faster)
+  AMP:         added mixed precision training (FP16 forward, FP32 accumulation)
+
+MOTIVATION:
+  EXP-009 showed the Upsample+Conv2d architecture produces visibly better
+  image quality (cleaner strokes, less noise). The balance is stable at 0.68
+  with Dropout holding it flat — more epochs means more G refinement without
+  D gaining ground. The remaining issues (incomplete loops, slight blurriness)
+  are refinement problems, not architecture problems. More training should fix them.
+
+EXPECTED:
+  - balance_ratio stays ~0.66–0.70 (Dropout holds equilibrium as in EXP-009)
+  - Sharper, more complete digit strokes — fewer incomplete loops
+  - Fewer malformed digits in the 25-image sample
+  - total_train_min ≈ 175–180 min (EXP-009 was 89.4 min for 100 epochs)
+
+TO RUN:
+  EXPERIMENT_ID   = "EXP-010 | EXP-009 Architecture + 200 Epochs"
+  EXPERIMENT_NOTE = "Upsample+Conv2d G, 200 epochs, EXP-009 config extended"
+  Change only: NUM_EPOCHS = 200
+
+RESULTS:
+  final_loss_G        = 0.940
+  final_loss_D        = 1.311
+  final_balance_ratio = 0.72   ← WORSE than EXP-009 at epoch 100 (0.68)
+  D_x_mean (final)    = 0.487
+  D_G_z2_mean (final) = 0.411  ← WORSE than EXP-009 (0.420)
+  total_train_min     = 149.4 min
+  visual_quality      = VERY GOOD — best stroke quality across all experiments.
+                        Sharper edges than EXP-009, zero noise halos, clean black
+                        background, strokes resemble real handwriting.
+                        Issues: one malformed '{' shape (row3 col1), one double-
+                        stroke '1' (row1 col3), class imbalance — no 0s or 8s
+                        generated, heavy bias toward 4s/9s/1s. Despite slightly
+                        worse balance metrics, this is the best visual output so far.
+
+NOTES:
+  - AMP + batch 256 DID speed up training: ~44.7s/epoch vs EXP-009's ~53.4s/epoch
+    (16% faster per epoch). For 200 epochs that saved ~35 min vs a naive 200-epoch run.
+  - LATE-TRAINING DRIFT: balance was best at epochs 50–100 (~0.65) then slowly
+    deteriorated back to 0.72 by epoch 200. D is slowly winning back ground despite
+    Dropout. 200 epochs was too many for this architecture.
+  - D_Gz2 trend: ▃▃▃▄▆▇▇▇▇▇▇█▇▇▇▇▇▇▇▇▇▇▇▇▆▆▅▅▆▆▅▄▅▄▃▂▃▃▃▁
+    Peaked around epoch ~60, then steadily declined — confirms best model was
+    mid-run, not at epoch 200.
+  - EXP-010 at epoch 200 (balance 0.72, D_Gz2 0.411) is WORSE than EXP-009 at
+    epoch 100 (balance 0.68, D_Gz2 0.420). More epochs hurt.
+  - CONCLUSION: optimal stopping point is ~80–100 epochs for this architecture.
+    EXP-009 (100 epochs) remains the better saved model.
+  - The AMP + batch 256 speedup is valuable — carry these forward in future runs.
+  - Visual quality check needed: epoch 200 model may be worse than EXP-009 visually.
+
+
+================================================================================
+EXP-011 AG | Conditional GAN (cGAN) on MNIST
+================================================================================
+DATE        : 2026-04-01
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 256
+  DROPOUT_D     = 0.3
+  G_ARCH        = Upsample+Conv2d
+  MIXED_PREC    = AMP
+  MODEL_TYPE    = cGAN
+  NUM_CLASSES   = 10
+  EMBED_DIM     = 50
+
+CHANGES FROM EXP-010:
+  MODEL_TYPE: dcgan → cgan
+  Both Generator and Discriminator are class-conditioned:
+    GeneratorCGAN:     z (100) + label_embedding (50) → FC → Upsample+Conv2d → image
+    DiscriminatorCGAN: image + label_map (28×28 projected from embedding) → conv → logit
+  NUM_EPOCHS: 200 → 100 (fewer needed — cGAN converges faster due to structured conditioning)
+  BATCH_SIZE: same 256, AMP retained
+
+RESULTS:
+  final_loss_G        = 1.081
+  final_loss_D        = 1.244
+  final_balance_ratio = 0.87
+  D_x_mean (final)    = 0.518
+  D_G_z2_mean (final) = 0.374
+  total_train_min     = 85.6 min
+  visual_quality      = TBD (run evaluation.py to assess)
+
+NOTES:
+  - OUTSTANDING STABILITY: balance started at 0.65 in epoch 1 and never exceeded 1.0
+    across all 100 epochs — G maintained advantage the entire run.
+  - Compare to EXP-001 (DCGAN baseline): balance started at 8.25 and drifted higher.
+    cGAN conditioning provides structural stability that DCGAN cannot match.
+  - D_x locked near-ideal (~0.47–0.52) for the entire 100 epochs — D never became
+    overconfident on real images. Conditioning gives D useful information so it
+    doesn't need to rely on spurious correlations.
+  - D_Gz2 showed a mild downward drift from 0.42 (epoch 1) to 0.374 (epoch 100) —
+    D slowly learned to detect fakes better as training progressed. Same mild trend
+    as EXP-009/010. Dropout was not fully sufficient to halt it.
+  - G_loss oscillated between 0.90 and 1.10 — no runaway increase (unlike EXP-001
+    where G_loss rose from 2.25 → 3.3 as D pulled ahead).
+  - D_loss stable at 1.24–1.41 throughout — healthy range, D appropriately challenged.
+  - Training time 85.6 min is comparable to EXP-009 (89.4 min) — cGAN adds minimal
+    overhead despite the extra embedding and projection layers.
+  - KEY ADVANTAGE over all DCGAN experiments: can explicitly generate any specific
+    digit by passing label=0..9. EXP-010's fatal flaw (no 0s/8s generated, class
+    imbalance) is structurally impossible with cGAN — every digit is guaranteed.
+  - Assignment requirements satisfied:
+      [✓] Variation of basic GAN (cGAN satisfies "cGAN, CycleGAN" requirement)
+      [✓] All 10 digits can be generated (explicit label control)
+      [✓] Generated images can be recognized (training metrics suggest quality)
+  - wandb run: EXP-011 AG | Conditional GAN (cGAN) on MNIST
+
+
+================================================================================
+EXP-012 | cGAN + Spectral Normalization in D (fix D_Gz2 drift)
+================================================================================
+DATE        : 2026-04-01
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 256
+  DROPOUT_D     = 0.0        ← removed (replaced by spectral norm)
+  SPECTRAL_NORM = True       ← new
+  G_ARCH        = Upsample+Conv2d
+  MIXED_PREC    = AMP
+  MODEL_TYPE    = cGAN
+
+CHANGES FROM EXP-011:
+  Remove Dropout(0.3) from DiscriminatorCGAN.
+  Wrap every Conv2d and Linear layer in D with nn.utils.spectral_norm():
+    nn.utils.spectral_norm(nn.Conv2d(2, 64, ...))
+    nn.utils.spectral_norm(nn.Conv2d(64, 128, ...))
+    nn.utils.spectral_norm(nn.Conv2d(128, 256, ...))
+    nn.utils.spectral_norm(nn.Linear(256*7*7, 1))
+
+MOTIVATION:
+  EXP-011 showed D_Gz2 drifting from 0.42 → 0.37 over 100 epochs — D slowly
+  learning to detect fakes better despite Dropout. Dropout randomly zeroes
+  activations but doesn't constrain how fast D's weights change. Spectral
+  Normalization (Miyato et al. ICLR 2018) constrains the Lipschitz constant of
+  D by normalising each layer's weight matrix by its largest singular value.
+  This enforces a "speed limit" on how quickly D's decision boundary can shift —
+  directly preventing the slow drift seen in EXP-011 without the randomness of dropout.
+  It is the standard technique for GAN discriminator stability post-2018.
+
+  Code change in DiscriminatorCGAN.__init__():
+    BEFORE: nn.Conv2d(2, 64, kernel_size=4, stride=2, padding=1, bias=False)
+    AFTER:  nn.utils.spectral_norm(nn.Conv2d(2, 64, kernel_size=4, stride=2, padding=1, bias=False))
+  Same change for all three Conv2d layers and the final Linear layer.
+  No other code changes required — spectral_norm is a wrapper, not a new layer type.
+
+EXPECTED:
+  - D_Gz2 holds flat near 0.40–0.42 throughout training (no late-run drift)
+  - balance_ratio stays more stable, ideally in 0.65–0.80 range
+  - D_x remains near 0.5 (same as EXP-011, spectral norm doesn't change this)
+  - Visual quality equal or better than EXP-011 (training more stable)
+  - Training time unchanged (~85–90 min)
+
+RESULTS:
+  final_loss_G        = 1.283
+  final_loss_D        = 1.148
+  final_balance_ratio = 1.12
+  D_x_mean (final)    = 0.554
+  D_G_z2_mean (final) = 0.313
+  total_train_min     = 112.5 min
+  visual_quality      = TBD
+
+NOTES:
+  - SPECTRAL NORM WORKED — but differently than expected.
+  - Goal was to stabilise D_Gz2 near 0.40–0.42. What actually happened: D_Gz2
+    stabilised (no clear downward drift unlike EXP-011's 0.42→0.37), but settled
+    lower at ~0.31–0.34. Spectral norm made D more capable AND more stable, rather
+    than simply freezing it at a weaker point like Dropout did.
+  - BALANCE ACHIEVED: balance_ratio oscillated 0.92–1.14 around 1.0 for the entire
+    second half of training. EXP-011 was consistently below 1.0 (0.65–0.87, G winning).
+    EXP-012 found the TRUE Nash equilibrium — D and G near-equally matched.
+  - D_x rose from 0.52 → 0.55 over 100 epochs — D slowly became more confident on
+    real images. Same mild trend as EXP-011 (0.47→0.52). Spectral norm helps but
+    does not fully eliminate this late-run drift.
+  - D_Gz2 wandb trend: ▆▇▇▆▅▅▄▄▅▁▄▆▅▆▆▆▇▆▆▆▆█▇▇▆▆▆▅▅▇▆▅▇▆▇▆▆▇▅▆ — stable oscillation,
+    NOT the clear downward staircase of EXP-011. Goal achieved.
+  - TRAINING TIME PENALTY: 112.5 min vs EXP-011's 85.6 min (31% slower overall).
+    Epoch 49 hit a 1083s spike (Windows GPU/memory event — system hiccup).
+    After epoch 49, epoch time jumped from ~51s to ~63–64s permanently — spectral
+    norm's singular value computation accumulates CUDA overhead over long runs.
+  - BALANCE INTERPRETATION: EXP-012's ~1.0 balance is theoretically optimal (Nash
+    equilibrium), but EXP-011's <1.0 balance (G winning) may produce better images
+    in practice — when G is stronger, it generates more convincing fakes. With
+    balance=1.0, D and G are fully matched, which is ideal theoretically but doesn't
+    guarantee better visual output. Run evaluation.py to confirm.
+  - CONCLUSION: Spectral norm succeeded at stabilising training but the tradeoff
+    (lower D_Gz2, longer training) makes it debatable vs EXP-011. EXP-013 (ACGAN)
+    on top of this should push visual quality enough to justify the overhead.
+
+================================================================================
+EXP-013 AG | cGAN + ACGAN Auxiliary Classifier
+================================================================================
+DATE        : 2026-04-01
+STATUS      : COMPLETED
+
+HYPERPARAMS:
+  LR_G          = 0.0002
+  LR_D          = 0.0001
+  G_STEPS       = 2
+  LABEL_SMOOTH  = 0.9
+  NUM_EPOCHS    = 100
+  BATCH_SIZE    = 256
+  SPECTRAL_NORM = True       ← from EXP-012
+  AUX_LAMBDA    = 1.0        ← new: weight for auxiliary classification loss
+  G_ARCH        = Upsample+Conv2d
+  MIXED_PREC    = AMP
+  MODEL_TYPE    = cgan_acgan
+
+CHANGES FROM EXP-012:
+  Add a second output head to DiscriminatorCGAN: class_logits (10 classes).
+  D now outputs TWO values: (real/fake logit, class logits).
+
+  DiscriminatorCGAN forward() returns:
+    validity  = self.adv_head(features)           # shape (B, 1)
+    class_out = self.cls_head(features)           # shape (B, 10)
+
+  Training losses:
+    D_adv_loss  = BCEWithLogitsLoss(validity, real/fake_labels)     [unchanged]
+    D_cls_loss  = CrossEntropyLoss(class_out, true_class_labels)    [new — on real AND fake]
+    loss_D      = D_adv_loss + AUX_LAMBDA * D_cls_loss
+
+    G_cls_loss  = CrossEntropyLoss(class_out_fake, gen_class_labels) [new — G must fool D's classifier]
+    loss_G      = G_adv_loss + AUX_LAMBDA * G_cls_loss
+
+MOTIVATION:
+  In EXP-011, G's only objective is to produce images D can't distinguish as fake.
+  It gets no penalty for generating a blurry 3 that looks like an 8. The auxiliary
+  classifier loss (Odena et al. ICML 2017, ACGAN) adds a second gradient signal:
+  G is penalised when D's classifier can't recognise which digit it generated.
+  This directly optimizes for recognizability — the primary visual quality criterion.
+  For the assignment requirement "all generated images can be recognized", this is
+  the most targeted improvement possible.
+
+  Architecture changes:
+    DiscriminatorCGAN.net produces features (before final Linear).
+    Add two separate heads on top of those features:
+      adv_head: nn.Linear(256*7*7, 1)      (real/fake)
+      cls_head: nn.Linear(256*7*7, 10)     (class prediction, no sigmoid)
+    Remove the label_emb/label_proj from D entirely — the classifier replaces it.
+    GeneratorCGAN: no change (still takes z + label embedding).
+
+EXPECTED:
+  - Sharper, more class-distinct digit shapes (G penalised for ambiguous digits)
+  - D_Gz2 more stable (spectral norm from EXP-012)
+  - balance_ratio slightly higher than EXP-012 (auxiliary loss gives D more signal)
+  - Classification accuracy of D's aux head → useful secondary metric
+  - This is the final cGAN configuration — highest expected visual quality
+
+RESULTS:
+  final_loss_G        = 1.490
+  final_loss_D        = 1.162
+  final_balance_ratio = 1.28
+  D_x_mean (final)    = 0.615
+  D_G_z2_mean (final) = 0.247
+  total_train_min     = 86.7 min
+  visual_quality      = TBD (need evaluation.py)
+
+NOTES:
+  - AUX CLASSIFIER MADE D DOMINANT: balance_ratio climbed steadily from ~1.0 early
+    to 1.28 at epoch 100 and still rising. D is winning the arms race. This is
+    the opposite problem to EXP-011 (G winning) — now D is too strong.
+  - WHY D WINS: The classification loss gives D training signal from BOTH real
+    and fake images with labels — essentially supervised digit recognition on top of
+    the adversarial task. D sees 60,000 labelled real MNIST images each epoch;
+    G never gets that direct signal. D's cls head learns to recognise digits from
+    real data, then uses that knowledge to catch G's fakes.
+  - D_x CLIMBING: 0.567 (ep 37) → 0.615 (ep 100) — D increasingly confident on
+    real images. Combined with D_Gz2 0.287 → 0.247, D is identifying ~75% of fakes
+    correctly by epoch 100. G is struggling to fool D.
+  - wandb D_Gz2 trend: ▆█▆▆▆▅▅▅▄▃▃▃▃▄▃▃▂▂▃▂▂▁▂▂▂▂▁▂▁▁▂▁▂▁▁▂▂▁▁▁ — clear
+    downward staircase, unlike EXP-012's stable oscillation.
+  - SILVER LINING FOR IMAGE QUALITY: Even though D is winning on the adversarial
+    metric, the classification gradient flowing back to G forces it to generate
+    class-distinct images. G_loss = 1.49 is high but the cls component means G
+    is optimising for recognizability, not just fooling D's real/fake head.
+    EXP-013 images may be sharper per-digit than EXP-011 despite worse D_Gz2.
+  - TRAINING TIME: 86.7 min — back to normal (no epoch-49 spike like EXP-012).
+    Spectral norm overhead is ~1–2s/epoch; ACGAN dual-head adds negligible cost.
+  - AUX_LAMBDA = 1.0 IS TOO HIGH: Equal weighting of adversarial and classification
+    losses gives D too much advantage. Recommended next step: EXP-014 with
+    aux_lambda=0.5 and g_steps=3 to rebalance in G's favour.
+
+COMPARISON ACROSS cGAN EXPERIMENTS:
+  EXP | balance | D_x   | D_Gz2 | trend       | verdict
+  011 | 0.87    | 0.518 | 0.374 | G winning   | stable, all digits guaranteed
+  012 | 1.12    | 0.554 | 0.313 | Nash ~1.0   | best balance, Lipschitz-constrained
+  013 | 1.28    | 0.615 | 0.247 | D winning   | D too strong; cls may sharpen digits
+
+================================================================================
+COMPARISON SUMMARY (fill in as experiments complete)
+================================================================================
+
+EXP  | LR_G   | LR_D   | G_STEPS | SMOOTH | EPOCHS | bal_ratio | D_x  | D_Gz2 | quality
+-----|--------|--------|---------|--------|--------|-----------|------|-------|--------
+001  | 0.0002 | 0.0002 | 1       | 1.0    | 50     | ~8.25     | 0.87 | 0.10  | OK
+002  | 0.0002 | 0.0002 | 2       | 1.0    | 50     | 2.89      | 0.755| 0.236 | GOOD
+003  | 0.0002 | 0.0002 | 1       | 0.9    | 50     | 4.80      | 0.780| 0.116 | -
+004  | 0.0002 | 0.0001 | 1       | 1.0    | 50     | 4.75      | 0.815| 0.175 | -
+005  | 0.0002 | 0.0001 | 2       | 0.9    | 50     | 1.47 ★    | 0.608| 0.291 | GOOD
+006  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 2.18      | 0.667| 0.232 | TBD
+007  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 0.62 ★★   | 0.461| 0.439 | TBD +Dropout(D)
+008  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 0.63      | 0.464| 0.435 | MOD +Dropout+LR decay
+009  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 0.68      | 0.479| 0.420 | GOOD +Dropout, Upsample+Conv G
+010  | 0.0002 | 0.0001 | 2       | 0.9    | 200    | 0.72      | 0.487| 0.411 | VGOOD EXP-009+AMP+B256, best strokes, no 0/8
+011  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 0.87      | 0.518| 0.374 | TBD  cGAN, all 10 digits guaranteed, stable
+012  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 1.12      | 0.554| 0.313 | TBD  cGAN + SpectralNorm, balanced ~1.0, stable
+013  | 0.0002 | 0.0001 | 2       | 0.9    | 100    | 1.28      | 0.615| 0.247 | TBD  cGAN+ACGAN, D dominant, cls may sharpen digits
+
+================================================================================
