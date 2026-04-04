@@ -48,8 +48,8 @@ echo "----------------"
 
 # ── Run training ──────────────────────────────────────────────────────────────
 cd ~/project3
-echo "Launching: uv run python training.py $EXP_ID"
-uv run python training.py "$EXP_ID"
+echo "Launching: uv run python src/training.py $EXP_ID"
+uv run python src/training.py "$EXP_ID"
 EXIT_CODE=$?
 
 echo "========================================"

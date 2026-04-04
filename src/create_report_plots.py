@@ -1,7 +1,7 @@
 """
 create_report_plots.py — Generate all figures for the PDF report.
 
-Outputs saved to report_plots/:
+Outputs saved to report/report_plots/:
   01_experiment_evolution.png   — balance_ratio across all 15 experiments
   02_ablation_study.png         — effect of each DCGAN improvement
   03_cgan_progression.png       — cGAN experiment metrics comparison
@@ -25,7 +25,7 @@ import matplotlib.patches as mpatches
 from matplotlib.gridspec import GridSpec
 
 # ── Output directory ─────────────────────────────────────────────────────────
-os.makedirs('report_plots', exist_ok=True)
+os.makedirs('report/report_plots', exist_ok=True)
 
 # ── Style ────────────────────────────────────────────────────────────────────
 plt.rcParams.update({
@@ -159,7 +159,7 @@ def plot_experiment_evolution():
                  'Balance proxy ≈ 1.0 (empirical heuristic; actual Nash equilibrium is p_g = p_data)', pad=12)
 
     fig.tight_layout()
-    fig.savefig('report_plots/01_experiment_evolution.png')
+    fig.savefig('report/report_plots/01_experiment_evolution.png')
     plt.close(fig)
     print('Saved 01_experiment_evolution.png')
 
@@ -210,7 +210,7 @@ def plot_ablation_study():
     fig.suptitle('DCGAN Ablation Study — Effect of Each Improvement',
                  fontsize=13, fontweight='bold', y=1.02)
     fig.tight_layout()
-    fig.savefig('report_plots/02_ablation_study.png')
+    fig.savefig('report/report_plots/02_ablation_study.png')
     plt.close(fig)
     print('Saved 02_ablation_study.png')
 
@@ -264,7 +264,7 @@ def plot_cgan_progression():
                 arrowprops=dict(arrowstyle='->', color=C_FINAL, lw=1.5))
 
     fig.tight_layout()
-    fig.savefig('report_plots/03_cgan_progression.png')
+    fig.savefig('report/report_plots/03_cgan_progression.png')
     plt.close(fig)
     print('Saved 03_cgan_progression.png')
 
@@ -328,7 +328,7 @@ def plot_loss_curves(api):
                  'generation with a conditioning–diversity trade-off',
                  fontsize=11, fontweight='bold')
     fig.tight_layout()
-    fig.savefig('report_plots/04_training_loss_curves.png')
+    fig.savefig('report/report_plots/04_training_loss_curves.png')
     plt.close(fig)
     print('Saved 04_training_loss_curves.png')
 
@@ -374,7 +374,7 @@ def plot_balance_stability(api):
     ax.legend(fontsize=9)
 
     fig.tight_layout()
-    fig.savefig('report_plots/05_balance_stability.png')
+    fig.savefig('report/report_plots/05_balance_stability.png')
     plt.close(fig)
     print('Saved 05_balance_stability.png')
 
@@ -426,7 +426,7 @@ def plot_dx_dgz2(api):
         fontsize=10, fontweight='bold'
     )
     fig.tight_layout()
-    fig.savefig('report_plots/06_dx_dgz2_convergence.png')
+    fig.savefig('report/report_plots/06_dx_dgz2_convergence.png')
     plt.close(fig)
     print('Saved 06_dx_dgz2_convergence.png')
 
@@ -480,7 +480,7 @@ def plot_final_summary():
         fontsize=9, fontweight='bold', y=1.06
     )
     fig.tight_layout()
-    fig.savefig('report_plots/07_final_comparison.png')
+    fig.savefig('report/report_plots/07_final_comparison.png')
     plt.close(fig)
     print('Saved 07_final_comparison.png')
 
@@ -545,7 +545,7 @@ def plot_dgz2_trend(api):
     ax.legend(fontsize=9, loc='lower right')
 
     fig.tight_layout()
-    fig.savefig('report_plots/08_dgz2_trend.png')
+    fig.savefig('report/report_plots/08_dgz2_trend.png')
     plt.close(fig)
     print('Saved 08_dgz2_trend.png')
 
@@ -649,7 +649,7 @@ def plot_per_class_diversity():
         fontsize=10, fontweight='bold', y=1.04
     )
     fig.tight_layout()
-    fig.savefig('report_plots/09_per_class_diversity.png')
+    fig.savefig('report/report_plots/09_per_class_diversity.png')
     plt.close(fig)
     print('Saved 09_per_class_diversity.png')
 
@@ -684,8 +684,8 @@ if __name__ == '__main__':
     else:
         print('\n--local flag set: skipping WandB plots.')
 
-    print(f'\nAll plots saved to report_plots/')
+    print(f'\nAll plots saved to report/report_plots/')
     print('Files:')
     for f in sorted(os.listdir('report_plots')):
-        size = os.path.getsize(f'report_plots/{f}') // 1024
+        size = os.path.getsize(f'report/report_plots/{f}') // 1024
         print(f'  {f}  ({size} KB)')

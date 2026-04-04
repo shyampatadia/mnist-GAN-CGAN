@@ -12,13 +12,13 @@ mkdir -p logs results
 echo "Submitting 3 FINAL experiments in parallel..."
 echo ""
 
-JOB1=$(sbatch --parsable slurm_train.sh FINAL-007)
+JOB1=$(sbatch --parsable cluster/slurm_train.sh FINAL-007)
 echo "  FINAL-007 (Best DCGAN — Dropout in D)          →  Job ID: $JOB1"
 
-JOB2=$(sbatch --parsable slurm_train.sh FINAL-012)
+JOB2=$(sbatch --parsable cluster/slurm_train.sh FINAL-012)
 echo "  FINAL-012 (Best cGAN — Spectral Norm)          →  Job ID: $JOB2"
 
-JOB3=$(sbatch --parsable slurm_train.sh FINAL-014)
+JOB3=$(sbatch --parsable cluster/slurm_train.sh FINAL-014)
 echo "  FINAL-014 (cGAN WGAN-GP)                       →  Job ID: $JOB3"
 
 echo ""

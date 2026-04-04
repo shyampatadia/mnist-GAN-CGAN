@@ -1,0 +1,733 @@
+%% DS504 Big Data Analytics — Project 3: Image Generation with GAN
+%% Shyam Patadia | spatadia@wpi.edu | WPI Spring 2026
+%% ACM sigconf format
+
+\documentclass[sigconf,nonacm]{acmart}
+
+%% Packages
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{hyperref}
+
+%% Suppress ACM reference format / copyright box for course submission
+\setcopyright{none}
+\settopmatter{printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+\pagestyle{plain}
+
+%% Code listing style
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{blue},
+  commentstyle=\color{gray},
+  stringstyle=\color{orange},
+  breaklines=true,
+  frame=single,
+  language=Python
+}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\title{Image Generation with Generative Adversarial Networks on MNIST}
+
+\author{Shyam Patadia}
+\email{spatadia@wpi.edu}
+\affiliation{%
+  \institution{Worcester Polytechnic Institute}
+  \city{Worcester}
+  \state{MA}
+  \country{USA}
+}
+
+\begin{document}
+
+\begin{abstract}
+This report presents a systematic study of Generative Adversarial Networks (GANs)
+applied to the MNIST handwritten digit dataset. Starting from a baseline Deep
+Convolutional GAN (DCGAN), we progressively applied fifteen experimental
+configurations, each isolating a specific improvement in training stability,
+architecture, or conditioning. The final submitted model is a Conditional GAN
+(cGAN) with Spectral Normalization, expanded noise dimension (z\_dim\,=\,256), and
+reduced embedding dimension (embed\_dim\,=\,10), which successfully generates all
+ten digit classes with visible intra-class diversity. We additionally implement a
+Wasserstein GAN with Gradient Penalty (WGAN-GP) as a second GAN variation.
+Experiments were conducted on the WPI Turing cluster using an NVIDIA A30 GPU
+with CUDA 12.6.
+\end{abstract}
+
+\keywords{GAN, DCGAN, cGAN, WGAN-GP, MNIST, image generation, spectral normalization}
+
+\maketitle
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Introduction}
+
+Generative Adversarial Networks~\cite{goodfellow2014generative} frame image
+generation as a two-player minimax game. A Generator $G$ maps random noise
+$z \sim p_z$ to a synthetic image, while a Discriminator $D$ classifies each input
+as real or generated. At theoretical equilibrium, $p_g = p_{\text{data}}$, and $D$
+outputs $0.5$ for every input (maximally uncertain). In practice this convergence
+is difficult: $D$ often dominates early training, causing vanishing gradients in $G$
+and mode collapse.
+
+This project trains GANs on MNIST~\cite{lecun1998mnist}, a dataset of $60{,}000$
+grayscale $28\times28$ handwritten digit images across ten classes (0--9).
+We conduct fifteen experiments, progressing from an unstable DCGAN baseline
+(balance ratio\footnote{Balance ratio $= G_{\text{loss}} / D_{\text{loss}}$;
+a heuristic proxy for training balance, not a formal Nash equilibrium indicator.
+The true Nash condition is $p_g = p_{\text{data}}$.}
+$= 8.25$) to a stable cGAN (balance $= 0.89$) with all ten digits controllably
+generated. The primary contributions are:
+\begin{itemize}
+  \item Systematic ablation of ten training stabilisation techniques on DCGAN
+  \item Implementation of a Conditional GAN with Spectral Normalization
+  \item Implementation of WGAN-GP as a second GAN variation
+  \item Identification and quantitative measurement of intra-class mode collapse in cGAN
+  \item A fix (z\_dim\,=\,256, embed\_dim\,=\,10) that restores per-class sample diversity
+\end{itemize}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Dataset and Preprocessing}
+
+We use the MNIST training split ($60{,}000$ images) exclusively, as specified by the
+assignment. The test split is not used. Data is loaded via PyTorch:
+
+\begin{lstlisting}
+from torchvision import datasets, transforms
+transform = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize((0.5,), (0.5,))  # scale to [-1, 1]
+])
+trainset = datasets.MNIST(root='./data', train=True,
+                          download=True, transform=transform)
+\end{lstlisting}
+
+Normalising to $[-1, 1]$ aligns the data range with the Generator's \texttt{Tanh}
+output activation. A DataLoader with \texttt{drop\_last=True} ensures consistent
+batch sizes. On the WPI cluster we use \texttt{num\_workers=4} with
+\texttt{pin\_memory=True} for faster host-to-device data transfer.
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Architecture}
+
+\subsection{DCGAN Baseline Architecture}
+
+The DCGAN generator maps a noise vector $z \in \mathbb{R}^{100}$ to a
+$1 \times 28 \times 28$ image. Later configurations replace
+\texttt{ConvTranspose2d} with \texttt{Upsample(bilinear) + Conv2d} to
+eliminate checkerboard artifacts~\cite{odena2016deconvolution}.
+
+\begin{table}[h]
+\caption{DCGAN Generator Architecture (bilinear upsample variant)}
+\label{tab:gen_dcgan}
+\small
+\begin{tabular}{p{4.8cm}p{2.0cm}p{0.9cm}}
+\toprule
+Layer & Output Shape & Act. \\
+\midrule
+Linear($100 \to 12544$) + BN & $(12544,)$ & ReLU \\
+Reshape & $(256, 7, 7)$ & -- \\
+Upsample($\times2$) + Conv2d($256\to128$) + BN & $(128,14,14)$ & ReLU \\
+Upsample($\times2$) + Conv2d($128\to64$) + BN & $(64,28,28)$ & ReLU \\
+Conv2d($64\to1$, $3\times3$) & $(1,28,28)$ & Tanh \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The DCGAN Discriminator takes a $1\times28\times28$ image through three strided
+convolutions (LeakyReLU 0.2, BatchNorm after layer 1) to a single logit.
+Dropout(0.3) is added after each activation in the best-performing DCGAN configuration onward.
+
+\subsection{Conditional GAN Architecture}
+
+The cGAN extends both $G$ and $D$ with class label conditioning. The generator
+concatenates a learned class embedding with noise; the discriminator projects the
+class label to a spatial map and concatenates it channel-wise with the image.
+
+\begin{table}[h]
+\caption{cGAN Generator Architecture --- Final Model (z\_dim=256, embed\_dim=10)}
+\label{tab:gen_cgan}
+\small
+\begin{tabular}{p{5.0cm}p{2.2cm}}
+\toprule
+Layer & Output Shape \\
+\midrule
+Embedding($10, 10$) on label (learnable) & $(10,)$ \\
+concat$(z_{256},\, \text{emb}_{10})$ & $(266,)$ \\
+Linear($266 \to 12544$) + BN + ReLU & $(12544,)$ \\
+Reshape & $(256,7,7)$ \\
+Upsample + Conv2d($256\to128$) + BN + ReLU & $(128,14,14)$ \\
+Upsample + Conv2d($128\to64$) + BN + ReLU & $(64,28,28)$ \\
+Conv2d($64\to1$) + Tanh (output) & $(1,28,28)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\caption{cGAN Discriminator Architecture --- Final Model (Spectral Norm on all layers)}
+\label{tab:disc_cgan}
+\small
+\begin{tabular}{p{5.0cm}p{2.2cm}}
+\toprule
+Layer & Output Shape \\
+\midrule
+Embedding($10,10$) + Linear($10\to784$) \newline \quad\textit{(projected label map)} & $(1,28,28)$ \\
+concat(image, label\_map) \newline \quad\textit{(2-channel input)} & $(2,28,28)$ \\
+SN-Conv2d($2\to64$, $4\times4$, s=2) + LReLU & $(64,14,14)$ \\
+SN-Conv2d($64\to128$, $4\times4$, s=2) + BN + LReLU & $(128,7,7)$ \\
+SN-Conv2d($128\to256$, $3\times3$, s=1) + BN + LReLU & $(256,7,7)$ \\
+Flatten + SN-Linear($12544\to1$) \newline \quad\textit{(raw logit, no sigmoid)} & $(1,)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Spectral Normalization (SN) wraps every Conv2d and Linear layer in the
+Discriminator using \texttt{nn.utils.spectral\_norm}~\cite{miyato2018spectral}.
+It normalises each weight matrix by its largest singular value, enforcing a
+Lipschitz-1 constraint that prevents $D$ from accumulating unbounded
+gradient signals.
+
+\subsection{WGAN-GP Critic}
+
+The WGAN-GP critic shares the cGAN generator but replaces the discriminator
+with a BatchNorm-free critic (BatchNorm is incompatible with gradient
+penalty~\cite{gulrajani2017improved}). The critic outputs raw Wasserstein
+scores (no sigmoid). Training uses $n_{\text{critic}}=5$ critic steps per
+generator step, $\lambda_{GP}=10$, and Adam with $\beta_1=0, \beta_2=0.9$.
+
+\subsection{Weight Initialisation}
+
+All Conv and Linear layers are initialised using the DCGAN
+convention~\cite{radford2015unsupervised}: $\mathcal{N}(0, 0.02)$ for weights,
+$\mathcal{N}(1, 0.02)$ / $0$ for BatchNorm scale/bias.
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Experiments}
+
+\subsection{Training Setup}
+
+All experiments use the Adam optimiser. The baseline uses
+$\text{lr}=2\times10^{-4}$, $\beta=(0.5, 0.999)$ for both $G$ and $D$.
+Loss is \texttt{BCEWithLogitsLoss} (numerically equivalent to BCELoss;
+sigmoid is applied internally). WGAN-GP uses raw Wasserstein loss.
+Experiments run on the WPI Turing cluster (NVIDIA A30 GPU, 24 GB).
+
+We track three evaluation metrics per epoch:
+\begin{itemize}
+  \item \textbf{Balance ratio} $= G_{\text{loss}} / D_{\text{loss}}$: heuristic
+    proxy for training balance (target $\approx 1.0$ empirically; not a formal
+    Nash equilibrium indicator).
+  \item \textbf{D(x)}: mean discriminator confidence on real images (ideal $= 0.5$,
+    indicating maximal uncertainty).
+  \item \textbf{D(G(z))}: mean discriminator confidence on generated images
+    (ideal $= 0.5$). \emph{Note}: D(G(z)) $\to 0.5$ is only meaningful when
+    D(x) $\approx 0.5$ simultaneously; a weak D can trivially satisfy this
+    condition without G improving.
+\end{itemize}
+
+\subsection{DCGAN Ablation Study}
+
+Table~\ref{tab:all_exps} summarises all fifteen experiments. The first ten
+configurations search for the best DCGAN hyperparameters and regularisation techniques.
+
+\textbf{EXP-001 (Baseline):} Standard DCGAN with symmetric LR, single G step,
+hard real labels. Discriminator dominated immediately: balance $= 8.25$,
+D(G(z)) $= 0.10$.
+
+\textbf{EXP-002 (G\_steps=2):} Doubling Generator updates per Discriminator step
+is the single most impactful change: balance $8.25 \to 2.89$, D(G(z)) $0.10 \to 0.24$.
+
+\textbf{EXP-003 \& EXP-004:} Label smoothing ($1.0 \to 0.9$) and asymmetric
+LR ($\text{lr}_D/2$) each improve balance but neither matches G\_steps=2 alone.
+Ranking of single changes: G\_steps > AsymLR > LabelSmooth.
+
+\textbf{EXP-005 (Combined):} Combining all three single changes produces
+non-linear synergy: balance $= 1.47$ (vs.\ best single at $2.89$). G and D losses
+cross and remain close throughout training.
+
+\textbf{EXP-006 (100 epochs):} Simply extending training without additional
+regularisation causes $D$ to regain dominance: balance $2.18$ at epoch~100
+vs.\ $1.47$ at epoch~50 with the combined stabilisation configuration.
+
+\textbf{EXP-007 (Dropout in D):} Adding \texttt{Dropout(0.3)} after each
+LeakyReLU in $D$ prevents memorisation and holds the balance stable at
+$\approx 0.62$ from epoch 50 onward. D(x) $= 0.461$, D(G(z)) $= 0.439$---both
+closest to ideal $0.5$ across all DCGAN experiments. This is the best DCGAN.
+
+\textbf{EXP-008 (LR scheduler):} StepLR decay added to the Dropout configuration produces
+essentially identical results ($0.63$) at 17\% higher runtime. LR decay provides
+no benefit once Dropout has already stabilised the balance.
+
+\textbf{EXP-009 (Upsample+Conv2d):} Replacing ConvTranspose2d with bilinear
+upsampling + Conv2d visibly sharpens stroke edges and eliminates noise halos in
+closed loops. Balance slightly worse ($0.68$) but visual quality improved.
+
+\textbf{EXP-010 (200 epochs + AMP):} Mixed-precision training (AMP) with
+batch size 256 speeds up per-epoch time by 16\%. However, extending to
+200~epochs causes late-run drift: balance deteriorates from $0.68$ at epoch~100
+to $0.72$ at epoch~200. Best DCGAN stopping point is 80--100 epochs.
+Additionally, class imbalance emerges: digits 0 and 8 are absent from the
+generated sample due to unconstrained mode collapse---this is the primary
+motivation for moving to cGAN.
+
+\subsection{cGAN Experiments}
+
+\textbf{EXP-011 (cGAN baseline):} Switching to class-conditioned $G$ and $D$
+immediately eliminates class imbalance (all 10 digits structurally guaranteed
+via explicit label cycling). Balance remains below 1.0 throughout ($0.87$),
+meaning $G$ maintains a slight advantage---the ideal regime for image quality.
+D(G(z)) shows a mild downward drift ($0.42 \to 0.37$) indicating $D$ slowly
+improves at detecting fakes over 100 epochs.
+
+\textbf{EXP-012 (Spectral Normalization):} Replacing Dropout with Spectral
+Normalization on all $D$ layers achieves the closest balance to the empirical
+target ($1.05$), with stable oscillation between $0.92$--$1.14$ in the second
+half of training. However, visual inspection reveals \emph{intra-class mode
+collapse}: rows 1, 3, 5 of the generated grid are nearly identical (same digit
+shape regardless of $z$). Root cause: embed\_dim\,=\,50 dominates z\_dim\,=\,100
+in the concatenation layer.
+
+\textbf{EXP-013 (ACGAN):} Adding an auxiliary classification head gives $D$ a
+supervised signal from 60K labelled real images per epoch. This makes $D$
+too strong: balance climbs $1.0 \to 1.28$ and D(G(z)) falls to $0.247$
+($D$ correctly identifies $\approx75\%$ of fakes). Aux\_lambda\,=\,1.0 is too high.
+
+\textbf{EXP-014 (WGAN-GP):} Replacing BCE with Wasserstein loss provides
+meaningful gradients even when $D$ is near-optimal. Training is stable but
+slow ($n_{\text{critic}}=5$ requires 5$\times$ $D$ forward passes per G step).
+AMP disabled (gradient penalty computation is incompatible with FP16).
+
+\textbf{EXP-015 (z\_dim=256, embed\_dim=10) --- Final Model:}
+Increasing z\_dim from 100 to 256 and reducing embed\_dim from 50 to 10 changes
+the label-to-noise ratio from $33\%$ to $4\%$ in the FC concatenation layer.
+The noise vector now dominates the conditioning signal, restoring per-class
+diversity. Balance $= 0.894$, D(x) $= 0.532$, D(G(z)) $= 0.378$. Visual
+inspection and per-class pixel standard deviation (Section~\ref{sec:results})
+confirm mode collapse is resolved.
+
+\begin{table*}[t]
+\caption{All 15 Experiments --- Final Epoch Metrics}
+\label{tab:all_exps}
+\small
+\begin{tabular}{llrrrrrrrll}
+\toprule
+EXP & Model & Ep & Batch & lr\_G & lr\_D & G\_steps & Smooth & balance & D(x) & D(G(z)) \\
+\midrule
+001 & DCGAN          & 50  & 128 & 2e-4 & 2e-4 & 1 & 1.0 & 8.25 & 0.870 & 0.100 \\
+002 & DCGAN          & 50  & 128 & 2e-4 & 2e-4 & 2 & 1.0 & 2.89 & 0.755 & 0.236 \\
+003 & DCGAN          & 50  & 128 & 2e-4 & 2e-4 & 1 & 0.9 & 4.80 & 0.780 & 0.116 \\
+004 & DCGAN          & 50  & 128 & 2e-4 & 1e-4 & 1 & 1.0 & 4.75 & 0.815 & 0.175 \\
+005 & DCGAN          & 50  & 128 & 2e-4 & 1e-4 & 2 & 0.9 & 1.47 & 0.608 & 0.291 \\
+006 & DCGAN          & 100 & 128 & 2e-4 & 1e-4 & 2 & 0.9 & 2.18 & 0.667 & 0.232 \\
+007 & DCGAN+Drop     & 100 & 128 & 2e-4 & 1e-4 & 2 & 0.9 & 0.62 & 0.461 & 0.439 \\
+008 & DCGAN+Drop+LRd & 100 & 128 & 2e-4 & 1e-4 & 2 & 0.9 & 0.63 & 0.464 & 0.435 \\
+009 & DCGAN+Ups      & 100 & 128 & 2e-4 & 1e-4 & 2 & 0.9 & 0.68 & 0.479 & 0.420 \\
+010 & DCGAN+Ups+AMP  & 200 & 256 & 2e-4 & 1e-4 & 2 & 0.9 & 0.72 & 0.487 & 0.411 \\
+011 & cGAN           & 100 & 256 & 2e-4 & 1e-4 & 2 & 0.9 & 0.87 & 0.518 & 0.374 \\
+012 & cGAN+SN        & 100 & 256 & 2e-4 & 1e-4 & 2 & 0.9 & 1.05 & 0.550 & 0.337 \\
+013 & cGAN+ACGAN     & 100 & 256 & 2e-4 & 1e-4 & 2 & 0.9 & 1.28 & 0.615 & 0.247 \\
+014 & cGAN-WGAN-GP   & 100 & 256 & 1e-4 & 1e-4 & -- & -- & 0.45 & 0.510 & 0.490 \\
+\textbf{015} & \textbf{cGAN+SN} & \textbf{100} & \textbf{256} & \textbf{2e-4} & \textbf{1e-4} & \textbf{2} & \textbf{0.9} & \textbf{0.89} & \textbf{0.532} & \textbf{0.378} \\
+\bottomrule
+\multicolumn{11}{l}{\small Drop=Dropout(0.3), LRd=LR decay, Ups=Upsample+Conv2d, SN=SpectralNorm, AMP=Mixed Precision} \\
+\multicolumn{11}{l}{\small EXP-015: z\_dim=256, embed\_dim=10 (all others: z\_dim=100, embed\_dim=50)} \\
+\end{tabular}
+\end{table*}
+
+Figure~\ref{fig:evolution} shows the balance ratio trajectory across all
+fifteen experiments.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/01_experiment_evolution.png}
+  \caption{Balance ratio (G\_loss / D\_loss) across all 15 experiments.
+           Target $\approx 1.0$ is a heuristic proxy; the actual Nash equilibrium
+           is $p_g = p_{\text{data}}$.
+           Blue = DCGAN, amber = cGAN (BCE), green = cGAN+SpectralNorm,
+           purple = WGAN-GP.}
+  \label{fig:evolution}
+\end{figure}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Special Skills and Techniques}
+\label{sec:skills}
+
+\subsection{2:1 Generator Update Ratio}
+Training $G$ twice per single $D$ step gives $G$ more gradient updates to close
+the gap with $D$. This is the single most impactful change: balance $8.25 \to 2.89$
+(see Table~\ref{tab:all_exps}, rows 1--2). $G$ and $D$ receive asymmetric update budgets matching
+the asymmetry in their tasks ($G$ must learn to generate; $D$ only needs to
+classify).
+
+\subsection{Label Smoothing}
+Real labels are set to $0.9$ instead of $1.0$, preventing $D$ from becoming
+overconfident on real images. This reduces D(x) from $0.87$ to $0.78$ when applied alone,
+but is weaker than G\_steps=2. Its primary benefit emerges
+when combined with other techniques.
+
+\subsection{Asymmetric Learning Rates}
+Setting $\text{lr}_D = 1\times10^{-4}$ while keeping $\text{lr}_G = 2\times10^{-4}$
+slows discriminator learning, giving the generator more time to improve before $D$
+becomes dominant. Effective when combined with label smoothing and G\_steps simultaneously.
+
+\subsection{Combined Stabilisation (Non-Linear Synergy)}
+The combination of G\_steps=2, label\_smooth=0.9, and $\text{lr}_D/2$ is greater
+than the sum of its parts: combined balance $= 1.47$ vs.\ best single change $= 2.89$.
+This is because all three mechanisms act on the same imbalance from complementary
+directions simultaneously.
+
+\subsection{Dropout(0.3) in Discriminator}
+Adding \texttt{nn.Dropout(0.3)} after each LeakyReLU block in $D$ prevents
+memorisation of real image statistics. Crucially, Dropout acts as a \emph{structural}
+constraint on $D$'s capacity, maintaining the balance flat from epoch~50 onward
+without drift (balance held at $\approx 0.62$ from epoch 50--100).
+
+\subsection{Upsample + Conv2d (No Checkerboard)}
+\texttt{ConvTranspose2d} produces uneven gradient overlap, causing checkerboard
+artifacts and blurry stroke edges~\cite{odena2016deconvolution}. Replacing with
+\texttt{Upsample(bilinear) + Conv2d} separates the upsampling and feature-learning
+operations, producing visibly sharper digit strokes. This architectural
+change is carried forward to all subsequent experiments.
+
+\subsection{Spectral Normalization}
+Spectral Normalization~\cite{miyato2018spectral} wraps each weight matrix $W$
+with its largest singular value $\sigma(W)$, enforcing $\|W\|_2 = 1$.
+This constrains the Lipschitz constant of each $D$ layer, preventing explosive
+gradient growth that causes $D$ to overpower $G$.
+Compared to Dropout, SN achieves a more stable balance oscillation
+($0.92$--$1.14$ around $1.0$) and eliminates the late-run D(G(z)) drift
+seen in the cGAN baseline.
+
+\subsection{Mixed Precision Training (AMP)}
+\texttt{torch.amp.autocast} and \texttt{GradScaler} enable FP16 forward passes
+with FP32 gradient accumulation, reducing memory usage and improving throughput by
+$\approx16\%$ per epoch on A30. AMP is disabled for WGAN-GP (gradient penalty
+requires \texttt{create\_graph=True}, incompatible with FP16).
+
+\subsection{Conditional Embedding Dimension Tuning}
+When embed\_dim\,=\,50 is used with z\_dim\,=\,100, the label embedding contributes
+$33\%$ of the concatenated signal ($50/(100+50)$), dominating the noise vector.
+This causes intra-class mode collapse: each class collapses to a single representative
+image regardless of $z$. Reducing embed\_dim to 10 and increasing z\_dim to 256
+restores the noise-to-label ratio to $96\%:(4\%)$, forcing $G$ to use $z$ for
+within-class variation. This fix is validated quantitatively in Section~\ref{sec:results}.
+
+\subsection{cuDNN Benchmark Mode}
+\texttt{torch.backends.cudnn.benchmark=True} enables runtime selection of the
+fastest convolution algorithm for fixed input shapes, providing a small additional
+throughput gain at no cost.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/02_ablation_study.png}
+  \caption{DCGAN ablation study: effect of each technique on balance ratio, D(x),
+           and D(G(z)). The Dropout-regularised configuration achieves D(x) and D(G(z))
+           both closest to the ideal 0.5.}
+  \label{fig:ablation}
+\end{figure}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{GAN Variation: Conditional GAN and WGAN-GP}
+\label{sec:variation}
+
+This section satisfies the bonus requirement: \emph{train a variation of basic GAN
+model (e.g., cGAN, CycleGAN)}.
+
+\subsection{Conditional GAN (cGAN)}
+
+A standard GAN generates images from unconditioned noise, producing uncontrolled
+digit distributions. Extended unconditioned DCGAN training demonstrates this failure:
+after 200 epochs, no digits 0 or 8 appear in the 25-image sample (class collapse).
+
+The cGAN~\cite{mirza2014conditional} extends both $G$ and $D$ with class label
+conditioning:
+\begin{align}
+  G(z, y) &\to \text{image matching label } y \\
+  D(\mathbf{x}, y) &\to \text{probability that } (\mathbf{x}, y) \text{ is a real pair}
+\end{align}
+
+Conditioning is implemented via \texttt{nn.Embedding(10, embed\_dim)}, which learns
+a dense vector representation for each digit class. In $G$, this is concatenated with
+$z$. In $D$, it is projected to a $28\times28$ spatial map and concatenated
+channel-wise with the image as a second input channel.
+
+Key advantages over DCGAN:
+\begin{itemize}
+  \item All 10 digits structurally guaranteed (label cycling at inference)
+  \item $D$ receives class information, reducing reliance on spurious correlations
+  \item Explicit control: \texttt{netG(z, torch.full((n,), 3))} generates digit~3
+  \item Training stability: balance never exceeded 1.0 in the cGAN baseline (G maintains advantage)
+\end{itemize}
+
+\textbf{Trade-off}: cGAN conditions $G$ strongly on the label, which---if the
+embedding dimension is large relative to z\_dim---can suppress within-class
+diversity. Using a large embedding dimension relative to z\_dim produces visible intra-class
+mode collapse. The final model corrects this by rebalancing z\_dim and embed\_dim.
+
+\subsection{WGAN-GP}
+
+BCE loss suffers from gradient vanishing when $D$ is confident: the discriminator's
+output saturates and $G$ receives near-zero gradients. Wasserstein
+GAN~\cite{arjovsky2017wasserstein} with Gradient Penalty~\cite{gulrajani2017improved}
+replaces BCE with the Earth-mover distance:
+\begin{equation}
+  \mathcal{L}_D = \mathbb{E}[C(\tilde{x})] - \mathbb{E}[C(x)] + \lambda \mathbb{E}\left[\left(\|\nabla_{\hat{x}} C(\hat{x})\|_2 - 1\right)^2\right]
+\end{equation}
+where $C$ is the critic (no sigmoid), $\hat{x} = \epsilon x + (1-\epsilon)\tilde{x}$
+is an interpolated sample, and $\lambda=10$. The Wasserstein distance always provides
+a meaningful gradient signal even when the critic is near-optimal.
+
+Implementation details:
+\begin{itemize}
+  \item No BatchNorm in critic (incompatible with gradient penalty)
+  \item $n_{\text{critic}}=5$: critic trained 5 steps per generator step
+  \item Adam with $\beta_1=0, \beta_2=0.9$ (WGAN-GP specific)
+  \item AMP disabled (FP16 incompatible with \texttt{create\_graph=True})
+\end{itemize}
+
+Figure~\ref{fig:cgan_prog} compares all cGAN variants.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/03_cgan_progression.png}
+  \caption{cGAN experiment progression. DCGAN achieves the best discriminator
+  equilibrium (D(x) and D(G(z)) closest to 0.5). cGAN provides structured
+  class conditioning with a conditioning--diversity trade-off. These metrics
+  capture training balance only, not visual quality or mode collapse.}
+  \label{fig:cgan_prog}
+\end{figure}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Results and Visualization}
+\label{sec:results}
+
+\subsection{Generated Images}
+
+Figure~\ref{fig:generated} shows the final 25 generated images from the proposed cGAN
+(seed 504, labels cycling $0 \to 9 \to 0 \to \ldots$, z from standard normal).
+All 10 digit classes are present and recognizable. The cGAN's explicit label
+conditioning guarantees class diversity, unlike the unconditioned DCGAN which showed
+class imbalance (no 0s or 8s) after extended training.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.6\linewidth]{../generated_images.png}
+  \caption{Final 25 generated images from the proposed cGAN (z\_dim=256,
+           embed\_dim=10, Spectral Normalization). Generated with \texttt{np.random.seed(504)},
+           labels cycling 0--9. All 10 digit classes present and recognizable.}
+  \label{fig:generated}
+\end{figure}
+
+\subsection{Training Loss Curves}
+
+Figure~\ref{fig:loss} shows the Generator and Discriminator loss curves for
+the best DCGAN configuration and the final cGAN. The cGAN losses are higher
+in magnitude because conditioning adds structure to the learning problem.
+Both models show stable convergence without divergence or mode collapse.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/04_training_loss_curves.png}
+  \caption{Training loss curves over 100 epochs. DCGAN achieves lower absolute
+  loss; cGAN operates at a higher loss level due to the conditional structure.
+  Both converge stably. DCGAN achieves the best discriminator equilibrium;
+  cGAN provides structured generation with a conditioning--diversity trade-off.}
+  \label{fig:loss}
+\end{figure}
+
+\subsection{Discriminator Output Convergence}
+
+Figure~\ref{fig:dx_dgz2} tracks D(x) and D(G(z)) over training for the three
+final models. Both signals should converge to $0.5$ \emph{together} for a
+balanced game. DCGAN achieves this most closely (D(x)$=0.461$,
+D(G(z))$=0.439$). The cGAN models show a gap between D(x) and D(G(z)),
+reflecting the additional structure imposed by conditioning.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/06_dx_dgz2_convergence.png}
+  \caption{D(x) and D(G(z)) over 100 training epochs. Ideal = 0.5 for both.
+           D(G(z)) $\to 0.5$ is only a positive signal when D(x) $\approx 0.5$
+           simultaneously; a weak D can trivially satisfy D(G(z)) $= 0.5$.}
+  \label{fig:dx_dgz2}
+\end{figure}
+
+\subsection{Training Stability}
+
+Figure~\ref{fig:balance} shows the balance ratio trajectory over 100 epochs.
+The best DCGAN configuration quickly stabilises at $\approx 0.62$ from epoch~50 onward
+(G slightly stronger). The final cGAN model settles near $0.89$, slightly below the
+proxy target of $1.0$.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/05_balance_stability.png}
+  \caption{Balance ratio over training epochs. Shaded band: $\pm15\%$ around
+           the empirical target $\approx 1.0$. Thick lines = raw per-epoch
+           values; faded overlay = 5-epoch smoothed trend.}
+  \label{fig:balance}
+\end{figure}
+
+\subsection{Per-Class Intra-Class Diversity}
+\label{sec:diversity}
+
+Balance ratio and D(x)/D(G(z)) do not capture mode collapse or sample diversity.
+We quantify intra-class diversity via \emph{per-class pixel standard deviation}:
+for each digit class $c$, we generate $N=64$ samples with the same label but
+different $z$ vectors and compute:
+\begin{equation}
+  \sigma_c = \frac{1}{H \cdot W} \sum_{h,w} \text{std}_{n}\left[\mathbf{x}^{(n,c)}_{h,w}\right]
+\end{equation}
+where $\mathbf{x}^{(n,c)}$ is the $n$-th generated image for class $c$.
+Higher $\sigma_c$ indicates that $G$ uses $z$ to produce genuinely different
+handwriting styles per class; lower $\sigma_c$ indicates that all 64 samples
+for that class are nearly identical (mode collapse).
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/09_per_class_diversity.png}
+  \caption{Per-class pixel standard deviation across 64 generated samples.
+           The cGAN with large embedding (embed\_dim=50) shows lower std,
+           consistent with observed intra-class mode collapse. The final cGAN
+           (embed\_dim=10) shows higher mean std, confirming the fix restored per-class diversity.
+           \emph{Note}: higher std is beneficial only when digits are recognizable.}
+  \label{fig:diversity}
+\end{figure}
+
+Figure~\ref{fig:diversity} confirms that the final cGAN achieves higher per-class
+diversity than the large-embedding variant. This validates our diagnosis: reducing embed\_dim
+from 50 to 10 restores the noise vector's influence on within-class variation.
+
+\subsection{Final Model Comparison}
+
+Figure~\ref{fig:final} compares the three submitted models on all three
+evaluation metrics. DCGAN achieves the best discriminator equilibrium
+(D(x) and D(G(z)) both closest to $0.5$). However, DCGAN provides no class
+control and exhibited mode collapse after extended training. The cGAN models provide
+structured generation with explicit class conditioning. The final cGAN is the
+submitted model, balancing conditioning control, diversity, and
+recognizable digit quality.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\linewidth]{report_plots/07_final_comparison.png}
+  \caption{Final model comparison on balance ratio, D(x), and D(G(z)).
+           These metrics capture training dynamics only.
+           DCGAN achieves the best discriminator equilibrium;
+           cGAN achieves structured class conditioning with reduced diversity,
+           indicating a trade-off between conditioning and sample diversity.}
+  \label{fig:final}
+\end{figure}
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Discussion}
+
+\textbf{DCGAN vs.\ cGAN trade-off.}
+The best DCGAN configuration achieves near-ideal discriminator balance
+(D(x)$=0.461$, D(G(z))$=0.439$) and produces bold, sharp digit strokes.
+However, it cannot control which digit is generated and exhibited class imbalance
+at longer training (no digits 0 or 8 observed after 200 epochs). The cGAN sacrifices some
+discriminator equilibrium in exchange for explicit class control, guaranteed
+digit diversity, and a structured latent space. For the assignment requirement
+of generating all 10 digits, cGAN is the correct choice.
+
+\textbf{Balance ratio as a metric.}
+The balance ratio heuristic ($G_{\text{loss}} / D_{\text{loss}} \approx 1.0$)
+correlates with training stability in practice but is not a theoretically grounded
+Nash equilibrium indicator. The actual Nash condition is $p_g = p_{\text{data}}$,
+at which $D^*(x) = 0.5$ everywhere. D(x) and D(G(z)) are better indicators than
+the loss ratio, but they too can be misleading: D(G(z)) $\to 0.5$ from a
+collapsing D is not a positive signal.
+
+\textbf{Mode collapse and diversity.}
+Our Spectral Normalization experiments demonstrate that quantitative training metrics
+can appear good while mode collapse is occurring. The per-class pixel standard deviation metric (Section 7.4)
+provides a more direct measurement of intra-class diversity. Future work should
+include FID score~\cite{heusel2017gans} for a distribution-level quality measure.
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\section{Conclusion}
+
+We conducted fifteen GAN experiments on MNIST, progressing from an unstable DCGAN
+baseline (balance $= 8.25$) to a conditional GAN with explicit digit control
+(balance $= 0.89$, all 10 digits). Key findings:
+
+\begin{enumerate}
+  \item G\_steps=2 is the single most impactful DCGAN improvement; combining it
+    with label smoothing and asymmetric LR produces non-linear synergy.
+  \item Dropout(0.3) in $D$ is essential for long-run DCGAN stability.
+  \item Upsample + Conv2d produces visibly sharper strokes than ConvTranspose2d.
+  \item cGAN conditioning structurally solves class imbalance at the cost of
+    reduced discriminator equilibrium.
+  \item Spectral Normalization achieves training balance but can cause intra-class
+    mode collapse when embed\_dim is large relative to z\_dim.
+  \item Reducing embed\_dim (50$\to$10) and increasing z\_dim (100$\to$256) restores
+    within-class sample diversity, validated quantitatively by pixel standard deviation.
+\end{enumerate}
+
+The submitted model is a cGAN with Spectral Normalization,
+z\_dim\,=\,256, embed\_dim\,=\,10, trained for 100 epochs. It generates all 10 digit
+classes with visible diversity and recognizable digit shapes.
+
+%% ─────────────────────────────────────────────────────────────────────────────
+\bibliographystyle{ACM-Reference-Format}
+\begin{thebibliography}{9}
+
+\bibitem{goodfellow2014generative}
+Goodfellow, I., Pouget-Abadie, J., Mirza, M., Xu, B., Warde-Farley, D., Ozair, S.,
+Courville, A., and Bengio, Y. (2014).
+\newblock Generative adversarial nets.
+\newblock In \emph{Advances in Neural Information Processing Systems}, 27.
+
+\bibitem{lecun1998mnist}
+LeCun, Y., Bottou, L., Bengio, Y., and Haffner, P. (1998).
+\newblock Gradient-based learning applied to document recognition.
+\newblock \emph{Proceedings of the IEEE}, 86(11):2278--2324.
+
+\bibitem{radford2015unsupervised}
+Radford, A., Metz, L., and Chintala, S. (2015).
+\newblock Unsupervised representation learning with deep convolutional generative
+adversarial networks.
+\newblock \emph{arXiv preprint arXiv:1511.06434}.
+
+\bibitem{mirza2014conditional}
+Mirza, M. and Osindero, S. (2014).
+\newblock Conditional generative adversarial nets.
+\newblock \emph{arXiv preprint arXiv:1411.1784}.
+
+\bibitem{miyato2018spectral}
+Miyato, T., Kataoka, T., Koyama, M., and Yoshida, Y. (2018).
+\newblock Spectral normalization for generative adversarial networks.
+\newblock In \emph{International Conference on Learning Representations}.
+
+\bibitem{arjovsky2017wasserstein}
+Arjovsky, M., Chintala, S., and Bottou, L. (2017).
+\newblock Wasserstein GAN.
+\newblock \emph{arXiv preprint arXiv:1701.07875}.
+
+\bibitem{gulrajani2017improved}
+Gulrajani, I., Ahmed, F., Arjovsky, M., Dumoulin, V., and Courville, A. (2017).
+\newblock Improved training of Wasserstein GANs.
+\newblock In \emph{Advances in Neural Information Processing Systems}, 30.
+
+\bibitem{odena2016deconvolution}
+Odena, A., Dumoulin, V., and Olah, C. (2016).
+\newblock Deconvolution and checkerboard artifacts.
+\newblock \emph{Distill}. \url{http://distill.pub/2016/deconv-checkerboard}.
+
+\bibitem{heusel2017gans}
+Heusel, M., Ramsauer, H., Unterthiner, T., Nessler, B., and Hochreiter, S. (2017).
+\newblock GANs trained by a two time-scale update rule converge to a local
+Nash equilibrium.
+\newblock In \emph{Advances in Neural Information Processing Systems}, 30.
+
+\end{thebibliography}
+
+\end{document}

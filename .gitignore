@@ -1,4 +1,4 @@
-# Python-generated files
+# ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[oc]
 build/
@@ -6,37 +6,45 @@ dist/
 wheels/
 *.egg-info
 
-# Virtual environments
+# ── Virtual environments ───────────────────────────────────────────────────────
 .venv/
 
-# Secrets
+# ── Secrets ───────────────────────────────────────────────────────────────────
 .env
 
-# Large data and downloads
+# ── Large data and downloads ──────────────────────────────────────────────────
 data/
 
-# Training outputs (intermediate, not needed for submission)
+# ── Training outputs (intermediate, not needed for submission) ────────────────
 outputs/
 wandb/
 logs/
-
-# Per-experiment result files (large .pt files — keep only final 3)
 results/
 
-# Canonical model files ARE committed (final submission)
-!generator.pt
-!generator_weights.pt
-!generate.pt
-!generated_images.png
+# ── Training / cluster logs ───────────────────────────────────────────────────
+training.txt
+training_final.txt
 
-# Misc
+# ── LaTeX build artifacts ─────────────────────────────────────────────────────
+*.aux
+*.log
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.out
+*.toc
+*.bbl
+*.blg
+report.pdf
+
+# report.tex IS committed (inside report/); Report.pdf (renamed submission) is also kept
+!report/report.tex
+!Report.pdf
+
+# ── Misc clutter ──────────────────────────────────────────────────────────────
 settings.*
 *.png.bak
 generated_images_EXP015.png
 WPI_CLUSTER_GUIDE.txt
-training_final.txt
 commands.txt
 instructions.txt
-
-!report.tex
-report.*

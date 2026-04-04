@@ -21,7 +21,7 @@ echo "Submitting ${#EXPS[@]} FINAL experiments..."
 echo ""
 
 for EXP in "${EXPS[@]}"; do
-    JOB=$(sbatch --parsable slurm_train.sh "$EXP")
+    JOB=$(sbatch --parsable cluster/slurm_train.sh "$EXP")
     JOB_IDS[$EXP]=$JOB
     echo "  $EXP  →  Job ID: $JOB"
 done
