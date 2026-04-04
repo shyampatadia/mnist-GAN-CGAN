@@ -390,8 +390,8 @@ ENVIRONMENT SETUP (local or cluster)
     cp results/EXP-015_generate.pt          generate.pt
 
   Step 3 — Generate the 25-image grid:
-    python evaluation.py EXP-015
-    # Saves: generated_images.png
+    python evaluation.py
+    # Auto-loads generate.pt, infers z_dim from model, saves: generated_images.png
 
 ── REPRODUCE FINAL-007 (BEST DCGAN, for comparison) ─────────────────────────
 

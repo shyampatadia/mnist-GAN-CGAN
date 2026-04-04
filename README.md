@@ -46,11 +46,13 @@ echo 'WANDB_API_KEY=your_key_here' > .env
 ## Generating Images from the Saved Model
 
 ```bash
-python evaluation.py EXP-015
+python evaluation.py
 ```
 
-Loads `generator_weights.pt`, generates 25 images (seed 504) cycling through all
-10 digit classes, and saves the result as `generated_images.png`.
+Loads `generate.pt` automatically, generates 25 images (seed 504) cycling through
+all 10 digit classes, and saves the result as `generated_images.png`.
+
+No arguments needed — z_dim and architecture are inferred directly from the saved model.
 
 ---
 

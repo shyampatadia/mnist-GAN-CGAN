@@ -1,4 +1,11 @@
 # evaluation.py
+#
+# Usage:
+#   python evaluation.py           → loads generate.pt automatically
+#   python evaluation.py EXP-015  → loads generator_weights.pt via config
+#
+# Both paths save generated_images.png (5×5 grid, seed 504, classes 0-9).
+
 import sys
 import numpy as np
 import matplotlib
@@ -8,20 +15,13 @@ import matplotlib.pyplot as plt
 import torch
 import torch.nn as nn
 
-from configs import EXPERIMENTS
-
 # ── Device ───────────────────────────────────────────────────────────────────
 device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
 
-# ── Load experiment config ────────────────────────────────────────────────────
-_key = sys.argv[1] if len(sys.argv) > 1 else "EXP-011"
-cfg  = EXPERIMENTS[_key]
-print(f"Running: {cfg.experiment_id}")
-
-# ── Generator definitions — mirrors training.py ───────────────────────────────
-# Defined here directly so evaluation.py is self-contained and never triggers
-# training.py's module-level setup code (data loading, wandb, etc.)
+# ── Model definitions ─────────────────────────────────────────────────────────
+# Defined here so evaluation.py never imports training.py (which triggers
+# data loading, wandb init, etc. at module level).
 
 class Generator(nn.Module):
     def __init__(self, z_dim=100, use_upsample=False):
@@ -71,11 +71,45 @@ class GeneratorCGAN(nn.Module):
         return self.conv(x)
 
 
-# ── Load model from state_dict ────────────────────────────────────────────────
-def load_model():
-    '''Rebuild generator from saved weights — avoids pickle class-lookup errors
-    that occur when torch.load tries to find __main__.GeneratorCGAN.'''
-    if cfg.model_type in ("cgan", "cgan_acgan"):
+# ── Auto-detect z_dim from saved model ───────────────────────────────────────
+def _infer_z_dim(model):
+    """Read z_dim directly from the model's first Linear layer.
+    Works for both Generator (fc[0].in_features == z_dim) and
+    GeneratorCGAN (fc[0].in_features == z_dim + embed_dim).
+    """
+    if hasattr(model, 'cgan'):
+        # CGANWrapper — unwrap to reach GeneratorCGAN
+        inner = model.cgan
+        return inner.fc[0].in_features - inner.label_emb.embedding_dim
+    elif hasattr(model, 'label_emb'):
+        # Bare GeneratorCGAN
+        return model.fc[0].in_features - model.label_emb.embedding_dim
+    else:
+        # Plain DCGAN Generator
+        return model.fc[0].in_features
+
+
+# ── Load model ────────────────────────────────────────────────────────────────
+def load_auto():
+    """No-arg path: load generate.pt directly.
+    generate.pt is a CGANWrapper (or plain Generator) saved by training.py.
+    z_dim is inferred from the model weights — no config file needed.
+    """
+    model = torch.load('./generate.pt', map_location=device, weights_only=False)
+    model.to(device)
+    model.eval()
+    z_dim = _infer_z_dim(model)
+    print(f"Loaded generate.pt  (z_dim={z_dim} inferred from model)")
+    return model, z_dim
+
+
+def load_from_config(key):
+    """Keyed path: rebuild architecture from config, load generator_weights.pt."""
+    from configs import EXPERIMENTS
+    cfg = EXPERIMENTS[key]
+    print(f"Running: {cfg.experiment_id}")
+
+    if cfg.model_type in ("cgan", "cgan_acgan", "cgan_wgangp"):
         model = GeneratorCGAN(
             z_dim=cfg.z_dim, num_classes=cfg.num_classes, embed_dim=cfg.embed_dim,
         )
@@ -87,35 +121,58 @@ def load_model():
     )
     model.to(device)
     model.eval()
-    return model
+    return model, cfg.z_dim, cfg
 
 
-def generate_images(model, num_images):
-    '''Generate images. For cGAN models, cycles labels 0-9 so all digits appear.'''
+# ── Generate images ───────────────────────────────────────────────────────────
+def generate_images(model, z_dim, num_images=25, num_classes=10):
+    """Generate num_images samples. Cycles labels 0→9→0... for class diversity."""
     images = []
     np.random.seed(504)
+    model._n = 0  # reset CGANWrapper counter for reproducible label cycling
     for i in range(num_images):
-        z = torch.randn(1, cfg.z_dim, device=device)
-        if cfg.model_type in ("cgan", "cgan_acgan"):
-            label = torch.tensor([i % cfg.num_classes], device=device)
-            img = model(z, label).detach().cpu().numpy().reshape(28, 28)
-        else:
-            img = model(z).detach().cpu().numpy().reshape(28, 28)
-        images.append(img)
+        z = torch.randn(1, z_dim, device=device)
+        with torch.no_grad():
+            # CGANWrapper.forward(z) handles label cycling internally.
+            # For bare GeneratorCGAN, pass label explicitly.
+            if hasattr(model, 'cgan'):
+                img = model(z)                                              # CGANWrapper
+            elif hasattr(model, 'label_emb'):
+                label = torch.tensor([i % num_classes], device=device)
+                img = model(z, label)                                       # bare cGAN
+            else:
+                img = model(z)                                              # DCGAN
+        images.append(img.detach().cpu().numpy().reshape(28, 28))
     return images
 
 
-def plot_images(images, grid_size):
-    fig, axes = plt.subplots(grid_size, grid_size, figsize=(10, 10), tight_layout=True)
-    for i, ax in enumerate(axes.flatten()):
-        ax.imshow(images[i], cmap='gray')
-        ax.axis("off")
+# ── Plot — seamless mosaic (no grid borders) ──────────────────────────────────
+def plot_images(images, grid_size=5):
+    h = w = 28
+    canvas = np.empty((h * grid_size, w * grid_size))
+    for i in range(grid_size):
+        for j in range(grid_size):
+            img = images[i * grid_size + j]
+            img = (img + 1) / 2                         # [-1,1] → [0,1]
+            canvas[i*h:(i+1)*h, j*w:(j+1)*w] = img
+    plt.figure(figsize=(4, 4))
+    plt.axis("off")
+    plt.imshow(canvas, cmap='gray')
     plt.savefig('generated_images.png', bbox_inches='tight')
     plt.close()
 
 
+# ── Entry point ───────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    model  = load_model()
-    images = generate_images(model, 25)
-    plot_images(images, 5)
+    if len(sys.argv) > 1:
+        # python evaluation.py EXP-015
+        model, z_dim, cfg = load_from_config(sys.argv[1])
+        num_classes = cfg.num_classes if hasattr(cfg, 'num_classes') else 10
+    else:
+        # python evaluation.py  (auto-detect from generate.pt)
+        model, z_dim = load_auto()
+        num_classes = 10
+
+    images = generate_images(model, z_dim, num_images=25, num_classes=num_classes)
+    plot_images(images)
     print("Saved generated_images.png")
