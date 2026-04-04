@@ -23,6 +23,12 @@ from models import (Generator, Discriminator, GeneratorCGAN,
 # ── Load API key from .env ────────────────────────────────────────────────────
 load_dotenv()
 
+# If no WandB API key is found, disable WandB entirely so all wandb.* calls
+# become silent no-ops and training runs without prompting for login.
+if not os.environ.get('WANDB_API_KEY'):
+    os.environ['WANDB_MODE'] = 'disabled'
+    print("WandB disabled — no WANDB_API_KEY found. Training will run without logging.")
+
 # ── Device ───────────────────────────────────────────────────────────────────
 device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 print(f"Using device: {device}")
