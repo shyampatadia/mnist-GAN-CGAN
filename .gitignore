@@ -37,3 +37,6 @@ WPI_CLUSTER_GUIDE.txt
 training_final.txt
 commands.txt
 instructions.txt
+
+!report.tex
+report.*
